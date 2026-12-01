@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowRight, MapPin, Plus, Trash2, Clock, ChevronDown, ShoppingBag, CreditCard, MessageCircle, Trophy, Star, Gamepad2, Bike, LogIn, LogOut, ChefHat } from 'lucide-react';
+import { ArrowRight, MapPin, Plus, Trash2, Clock, ChevronDown, ShoppingBag, CreditCard, MessageCircle, Trophy, Star, Gamepad2, Bike, LogIn, LogOut, ChefHat, Sparkles, CheckCircle2, Truck, Percent } from 'lucide-react';
 import { OrderInfo } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { User as FirebaseUser } from 'firebase/auth';
@@ -121,6 +121,55 @@ export default function ProfileView({ onClose, orderHistory = [], user, userProf
               <LogOut size={14} /> Sair da Conta
             </button>
           )}
+        </div>
+
+        {/* SEÇÃO DE CASHBACK NICKEL LANCHES */}
+        <div className="mb-8 bg-gradient-to-br from-purple-50 via-white to-amber-50 p-6 rounded-3xl border-2 border-[#4E2A84] shadow-sm relative overflow-hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#4E2A84] text-white text-[11px] font-black uppercase tracking-wider">
+                  <Sparkles size={13} className="text-amber-300" /> Cashback Nickel 10%
+                </span>
+                {user && userProfile?.cashbackAvailable && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-black uppercase">
+                    <CheckCircle2 size={13} /> Disponível para uso!
+                  </span>
+                )}
+              </div>
+              <h3 className="text-lg font-black uppercase text-stone-900">
+                {!user
+                  ? 'Entre com o Google para acumular Cashback'
+                  : userProfile?.cashbackAvailable
+                    ? 'Você tem 10% de Cashback desbloqueado!'
+                    : 'Ganhe 10% de Cashback em pedidos de R$ 100+'}
+              </h3>
+              <p className="text-xs text-stone-600 font-medium leading-relaxed max-w-xl">
+                {user && userProfile?.cashbackAvailable
+                  ? 'Na sua próxima compra você escolhe entre 10% de desconto geral (nos lanches + frete) OU Frete Grátis Cashback!'
+                  : 'Faça login com o Google e finalize um pedido a partir de R$ 100,00. Na compra seguinte você escolhe entre 10% de desconto geral (lanches + frete) ou Frete Grátis!'}
+              </p>
+              {user && (
+                <div className="flex flex-wrap gap-3 pt-1 text-[11px] font-bold text-stone-700">
+                  <span className="bg-white border border-purple-200 px-2.5 py-1 rounded-lg flex items-center gap-1">
+                    <Percent size={12} className="text-[#4E2A84]" /> Desbloqueados: {userProfile?.cashbackEarnedCount || 0}
+                  </span>
+                  <span className="bg-white border border-purple-200 px-2.5 py-1 rounded-lg flex items-center gap-1">
+                    <Truck size={12} className="text-emerald-600" /> Utilizados: {userProfile?.cashbackRedeemedCount || 0}
+                  </span>
+                </div>
+              )}
+            </div>
+            {!user && onLogin && (
+              <button
+                type="button"
+                onClick={onLogin}
+                className="shrink-0 bg-[#4E2A84] hover:bg-[#3d2069] text-white px-5 py-3 rounded-xl font-black uppercase text-xs tracking-wider flex items-center justify-center gap-2 shadow-md cursor-pointer"
+              >
+                <LogIn size={16} /> Entrar com Google
+              </button>
+            )}
+          </div>
         </div>
 
         {/* SEÇÃO DA PONTUAÇÃO GERAL DO JOGUINHO DO CACHORRINHO */}

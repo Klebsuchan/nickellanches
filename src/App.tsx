@@ -7,7 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import NickelText from './components/NickelText';
 import RenderWithNickel from './components/RenderWithNickel';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, MessageCircle, Plus, Menu, Search, SlidersHorizontal, Bell, ShoppingCart, Star, ChefHat, LogOut, ArrowRight, Gamepad2, Tag, Heart, Utensils, BookOpen, Flame, Info, Home, ShoppingBag, User, LayoutGrid, MoreVertical, Share2, Sparkles, CreditCard, QrCode, Banknote, ShieldCheck, Clock } from 'lucide-react';
+import { ArrowLeft, MessageCircle, Plus, Menu, Search, SlidersHorizontal, Bell, ShoppingCart, Star, ChefHat, LogOut, LogIn, ArrowRight, Gamepad2, Tag, Heart, Utensils, BookOpen, Flame, Info, Home, ShoppingBag, User, LayoutGrid, MoreVertical, Share2, Sparkles, CreditCard, QrCode, Banknote, ShieldCheck, Clock, Truck, Percent, CheckCircle2, X } from 'lucide-react';
 import { MENU_ITEMS, DISCOUNT_CODES } from './data';
 import { CartItem, Product, OrderInfo } from './types';
 import AutoMarquee from './components/AutoMarquee';
@@ -30,7 +30,7 @@ import { useToast } from './components/Toast';
 import { isStoreClosedMonday, getStoreStatus, STORE_CLOSED_MESSAGE, StoreHoursSettings, DEFAULT_STORE_HOURS } from './lib/storeHours';
 import { auth, signInWithGoogle, signOut, getNextOrderNumber } from './lib/firebase';
 import { User as FirebaseUser } from 'firebase/auth';
-import { subscribeToOrder, getLatestOrders, subscribeToProducts, sortMenuItemsForTodos, subscribeToPromos, subscribeToStoreHours, seedDatabase, createUserProfile, getUserProfile, addXpToUser, saveOrder, UserProfile, Order, getPrinterSettings, subscribeToAllOrders, enqueueCloudPrintJob, DEFAULT_PRINTER_SETTINGS, recordSiteVisit } from './lib/db';
+import { subscribeToOrder, getLatestOrders, subscribeToProducts, sortMenuItemsForTodos, subscribeToPromos, subscribeToStoreHours, seedDatabase, createUserProfile, getUserProfile, updateUserCashbackAndFirstPurchase, addXpToUser, saveOrder, UserProfile, Order, getPrinterSettings, subscribeToAllOrders, enqueueCloudPrintJob, DEFAULT_PRINTER_SETTINGS, recordSiteVisit } from './lib/db';
 import { renderFullOrderToImage } from './lib/receiptCanvas';
 import { playSound } from './lib/audio';
 import { retrieveCheckoutSessionResilient } from './lib/stripeClientFallback';
@@ -92,8 +92,9 @@ export default function App() {
   const [userPoints, setUserPoints] = useState(0);
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [activeModal, setActiveModal] = useState<'privacy' | 'contact' | 'terms' | 'cookies' | 'payments' | null>(null);
+  const [activeModal, setActiveModal] = useState<'privacy' | 'contact' | 'terms' | 'cookies' | 'payments' | 'cashback' | null>(null);
   const [showCookies, setShowCookies] = useState(true);
+  const [showCashbackPopup, setShowCashbackPopup] = useState(true);
   const [showLastOrdersState, setShowLastOrdersState] = useState(false);
   const [menuItems, setMenuItems] = useState<Product[]>(MENU_ITEMS);
   const [discountCodes, setDiscountCodes] = useState<Record<string, number>>({});
@@ -108,12 +109,6 @@ export default function App() {
     const unsubPromos = subscribeToPromos((promos) => {
       const codeMap = promos.reduce((acc, curr) => ({ ...acc, [curr.code]: curr.discount }), {});
       setDiscountCodes(codeMap);
-      
-      // Auto-apply the first available promo if no promo is applied
-      if (promos.length > 0 && cart.length > 0) {
-        setDiscountCode(promos[0].code);
-        setAppliedDiscount(promos[0].discount);
-      }
     });
     return () => {
       unsubProducts();
@@ -123,11 +118,10 @@ export default function App() {
     };
   }, []);
 
-
-  
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [discountCode, setDiscountCode] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState<number | null>(null);
+  const [cashbackChoice, setCashbackChoice] = useState<'none' | 'discount_10' | 'free_shipping'>('none');
   const { addToast } = useToast();
   
   const [logoClicks, setLogoClicks] = useState(0);
@@ -313,6 +307,8 @@ export default function App() {
             const sessionData = await retrieveCheckoutSessionResilient(sessionId);
             if (sessionData) {
               if (!details && sessionData.metadata) {
+                const origFeeMeta = sessionData.metadata.originalDeliveryFee ? parseFloat(sessionData.metadata.originalDeliveryFee) : 0;
+                const isFreeShipMeta = sessionData.metadata.freeShippingCashback === 'true' || sessionData.metadata.cashbackMode === 'free_shipping';
                 details = {
                   name: sessionData.metadata.name || sessionData.customer_details?.name || 'Cliente Stripe',
                   whatsapp: sessionData.metadata.whatsapp || '',
@@ -324,6 +320,9 @@ export default function App() {
                   paymentStatus: 'pago',
                   receiptAuthCode: sessionData.metadata.receiptAuthCode || `AUT-STRIPE-${sessionId.substring(sessionId.length - 8).toUpperCase()}`,
                   deliveryFee: 0,
+                  originalDeliveryFee: origFeeMeta,
+                  freeShippingCashback: isFreeShipMeta,
+                  cashbackMode: (sessionData.metadata.cashbackMode as any) || 'none',
                   totalToPay: sessionData.metadata.total ? parseFloat(sessionData.metadata.total) : 0
                 };
               } else if (details && sessionData.realMethodLabel) {
@@ -468,6 +467,40 @@ export default function App() {
     setShowCookies(false);
   };
 
+  const handleDismissCashbackPopup = () => {
+    setShowCashbackPopup(false);
+  };
+
+  const handleGoogleLogin = async () => {
+    try {
+      const loggedUser = await signInWithGoogle();
+      if (loggedUser) {
+        playSound('powerup');
+        addToast({
+          title: `Bem-vindo(a), ${loggedUser.displayName?.split(' ')[0] || 'Cliente'}!`,
+          message: 'Login com Google conectado! Seus benefícios de Cashback (10%) e 1ª Compra estão sincronizados.',
+          type: 'success'
+        });
+      }
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        addToast({
+          title: 'Login não concluído',
+          message: 'Não foi possível entrar com o Google agora. Tente novamente.',
+          type: 'warning'
+        });
+      }
+    }
+  };
+
+  const handleSelectCashbackChoice = (choice: 'none' | 'discount_10' | 'free_shipping') => {
+    setCashbackChoice(choice);
+    if (choice !== 'none' && appliedDiscount !== null) {
+      setAppliedDiscount(null);
+      setDiscountCode('');
+    }
+  };
+
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged(async (u) => {
       setUser(u);
@@ -495,10 +528,30 @@ export default function App() {
       } else {
         setUserProfile(null);
         setUserPoints(0);
+        setOrderHistory([]);
+        setCashbackChoice('none');
       }
     });
     return () => unsubscribe();
   }, []);
+
+  // Garante que cupons de primeira compra exijam login Google e elegibilidade real
+  useEffect(() => {
+    const FIRST_PURCHASE_CODES = ['PRIMEIRA10', 'PRIMEIRACOMPRA', 'PRIMEIRAVIAGEM'];
+    const currentCodeUpper = discountCode.trim().toUpperCase();
+    if (FIRST_PURCHASE_CODES.includes(currentCodeUpper)) {
+      if (!user || userProfile?.firstPurchaseUsed || orderHistory.length > 0) {
+        setAppliedDiscount(null);
+        setDiscountCode('');
+      }
+    }
+  }, [user, userProfile?.firstPurchaseUsed, orderHistory.length, discountCode]);
+
+  useEffect(() => {
+    if (!user || !userProfile?.cashbackAvailable) {
+      setCashbackChoice('none');
+    }
+  }, [user, userProfile?.cashbackAvailable]);
 
   const handleReorder = (order: Order) => {
     const newCartItems: CartItem[] = order.items.map(item => ({
@@ -549,12 +602,36 @@ export default function App() {
 
   const applyDiscount = (overrideCode?: string) => {
     const code = (overrideCode || discountCode).trim().toUpperCase();
+    const FIRST_PURCHASE_CODES = ['PRIMEIRA10', 'PRIMEIRACOMPRA', 'PRIMEIRAVIAGEM'];
+
+    if (FIRST_PURCHASE_CODES.includes(code)) {
+      if (!user) {
+        playSound('error');
+        addToast({
+          title: 'Login com Google Obrigatório',
+          message: 'O desconto de 10% para a 1ª compra funciona apenas com login do Google! Entre com o Google para liberar.',
+          type: 'warning'
+        });
+        return;
+      }
+      if (userProfile?.firstPurchaseUsed || orderHistory.length > 0) {
+        playSound('error');
+        addToast({
+          title: 'Cupom de 1ª Compra Já Utilizado',
+          message: 'Esse cupom é exclusivo para a sua primeira compra na Nickel Lanches!',
+          type: 'warning'
+        });
+        return;
+      }
+    }
+
     if (discountCodes[code] || DISCOUNT_CODES[code]) {
       const disc = discountCodes[code] || DISCOUNT_CODES[code];
+      setCashbackChoice('none');
       setAppliedDiscount(disc);
       setDiscountCode(code);
       playSound('laser');
-      addToast({ message: `Cupom ${code} aplicado com sucesso! (10% OFF)`, type: 'success', title: 'Desconto' });
+      addToast({ message: `Cupom ${code} aplicado com sucesso!`, type: 'success', title: 'Desconto' });
     } else {
       playSound('error');
       addToast({ message: 'Cupom inválido!', type: 'warning' });
@@ -623,12 +700,13 @@ export default function App() {
     const dateNow = now.toLocaleDateString('pt-BR');
     const timeNow = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const authCode = details.receiptAuthCode || `AUT-NKL-${Date.now().toString(36).substring(2, 8).toUpperCase()}`;
-    const authHash = Math.random().toString(36).substring(2, 10).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
 
-    let finalTotal = computedTotalCart;
-    if (details.deliveryFee) {
-      finalTotal = computedTotalCart + details.deliveryFee;
-    }
+    const isFreeShippingCashback = Boolean(details.freeShippingCashback || details.cashbackMode === 'free_shipping');
+    const isDiscount10Cashback = details.cashbackMode === 'discount_10';
+    const originalDeliveryFee = Number(details.originalDeliveryFee ?? details.deliveryFee ?? 0);
+    const chargedDeliveryFee = isFreeShippingCashback ? 0 : (Number(details.deliveryFee) || 0);
+
+    const finalTotal = Math.max(0, Number((computedTotalCart + chargedDeliveryFee).toFixed(2)));
 
     // 1. Build WhatsApp message following the exact customer template requested
     const clientName = (details.name || 'Cliente').trim();
@@ -666,11 +744,15 @@ export default function App() {
     msg += `═══════════════════════════\n`;
     msg += `💰 *RESUMO FINANCEIRO:*\n`;
     msg += `• Subtotal dos Itens: R$ ${baseSubtotal.toFixed(2).replace('.', ',')}\n`;
-    if (activeDiscount > 0) {
+    if (isDiscount10Cashback && activeDiscount > 0) {
+      msg += `• Cashback 10% (Lanches + Frete): - R$ ${activeDiscount.toFixed(2).replace('.', ',')}\n`;
+    } else if (activeDiscount > 0) {
       msg += `• Desconto Aplicado: - R$ ${activeDiscount.toFixed(2).replace('.', ',')}\n`;
     }
-    if (details.deliveryFee && details.deliveryFee > 0) {
-      msg += `• Taxa de Entrega: R$ ${details.deliveryFee.toFixed(2).replace('.', ',')}${details.region ? ` (${details.region})` : ''}\n`;
+    if (isFreeShippingCashback) {
+      msg += `• Taxa de Entrega: R$ ${originalDeliveryFee.toFixed(2).replace('.', ',')} — *FRETE GRÁTIS CASHBACK* (Não cobrado!)\n`;
+    } else if (chargedDeliveryFee > 0) {
+      msg += `• Taxa de Entrega: R$ ${chargedDeliveryFee.toFixed(2).replace('.', ',')}${details.region ? ` (${details.region})` : ''}\n`;
     } else {
       msg += `• Taxa de Entrega: A calcular / Grátis\n`;
     }
@@ -681,7 +763,7 @@ export default function App() {
     msg += `• *Nome:* ${clientName}\n`;
     msg += `• *WhatsApp:* ${(details.whatsapp || '').trim()}\n`;
     const cleanAddress = (details.address || '').trim();
-    const regionSuffix = details.region && details.region !== 'Frete a calcular' && !cleanAddress.toLowerCase().includes(details.region.toLowerCase())
+    const regionSuffix = details.region && details.region !== 'Frete a calcular' && details.region !== 'FRETE GRÁTIS CASHBACK' && !cleanAddress.toLowerCase().includes(details.region.toLowerCase())
       ? ` (${details.region})`
       : '';
     msg += `• *Endereço:* ${cleanAddress}${regionSuffix}\n`;
@@ -707,8 +789,13 @@ export default function App() {
     
     // 2. Save order and receipt to Firebase
     let orderId = Math.random().toString(36).substring(2, 9).toUpperCase();
+    const effectiveUid = user?.uid || details.userId || auth.currentUser?.uid || 'guest';
+    const earnedCashbackNow = effectiveUid !== 'guest' && Math.round(finalTotal * 100) >= 10000;
+    const consumedCashbackNow = effectiveUid !== 'guest' && (isFreeShippingCashback || isDiscount10Cashback);
+    const usedFirstPurchaseNow = ['PRIMEIRA10', 'PRIMEIRACOMPRA', 'PRIMEIRAVIAGEM'].includes(discountCode.trim().toUpperCase());
+
     try {
-      const uid = user ? user.uid : 'guest';
+      const uid = effectiveUid;
       const methodLower = (details.paymentMethod || '').toLowerCase();
       const isPix = methodLower.includes('pix');
       const isStripeConfirmed = Boolean(
@@ -732,7 +819,12 @@ export default function App() {
         address: details.address,
         paymentMethod: details.paymentMethod,
         whatsapp: details.whatsapp,
-        deliveryFee: details.deliveryFee || 0,
+        deliveryFee: chargedDeliveryFee,
+        originalDeliveryFee: originalDeliveryFee,
+        cashbackMode: details.cashbackMode || 'none',
+        freeShippingCashback: isFreeShippingCashback,
+        cashbackDiscountAmount: Number(details.cashbackDiscountAmount) || 0,
+        couponCode: discountCode || '',
         changeFor: details.changeFor || '',
         region: details.region || '',
         orderNumber,
@@ -744,6 +836,18 @@ export default function App() {
       };
 
       orderId = await saveOrder(uid, orderPayload);
+
+      if (uid !== 'guest') {
+        const updatedProfile = await updateUserCashbackAndFirstPurchase(uid, {
+          earnedCashback: earnedCashbackNow,
+          consumedCashback: consumedCashbackNow,
+          orderTotal: finalTotal,
+          usedFirstPurchaseDiscount: usedFirstPurchaseNow
+        });
+        if (updatedProfile) {
+          setUserProfile(updatedProfile);
+        }
+      }
 
       // Enfileira comanda se já estiver pago (ex: PIX ou Cartão aprovado na Stripe)
       if (isPaid) {
@@ -796,7 +900,12 @@ export default function App() {
       receiptNotes: details.receiptNotes,
       receiptFileName: details.receiptFileName,
       receiptSummary: `R$ ${finalTotal.toFixed(2).replace('.', ',')} via ${details.paymentMethod}`,
-      whatsappMessage: msg
+      whatsappMessage: msg,
+      deliveryFee: chargedDeliveryFee,
+      originalDeliveryFee,
+      cashbackMode: details.cashbackMode || 'none',
+      freeShippingCashback: isFreeShippingCashback,
+      cashbackDiscountAmount: Number(details.cashbackDiscountAmount) || 0
     };
     
     prevPaidRef.current = isPaidFinal;
@@ -805,8 +914,19 @@ export default function App() {
     setCart([]);
     setAppliedDiscount(null);
     setDiscountCode('');
+    setCashbackChoice('none');
     setIsCartOpen(false);
     setIsCheckoutOpen(false);
+
+    if (earnedCashbackNow) {
+      setTimeout(() => {
+        addToast({
+          title: '🎉 Cashback 10% Liberado!',
+          message: 'Como seu pedido foi de R$ 100+, na próxima compra você escolhe entre 10% OFF geral (lanches + frete) ou Frete Grátis!',
+          type: 'success'
+        });
+      }, 600);
+    }
     
     // Sem mandar nada para o WhatsApp para pedidos PIX ou pedidos com skipWhatsApp
     const skipWhatsApp = Boolean(details.skipWhatsApp || isPixOrder);
@@ -1056,6 +1176,114 @@ export default function App() {
         )}
 
         <div id="cardapio" className="max-w-7xl mx-auto px-3.5 md:px-8 xl:px-0 pt-4 pb-24 md:py-10">
+          {/* Aba de Cashback Nickel */}
+          <div className={`mb-4 md:mb-6 rounded-2xl md:rounded-3xl p-3.5 sm:p-5 border-2 shadow-xs transition-all ${
+            user && userProfile?.cashbackAvailable
+              ? 'bg-gradient-to-r from-[#4E2A84] via-purple-800 to-[#F28B20] text-white border-[#F28B20]'
+              : 'bg-gradient-to-r from-purple-50 via-white to-orange-50 text-stone-900 border-purple-200'
+          }`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0 font-black text-lg ${
+                  user && userProfile?.cashbackAvailable
+                    ? 'bg-yellow-400 text-black'
+                    : 'bg-[#4E2A84] text-yellow-300'
+                }`}>
+                  {user && userProfile?.cashbackAvailable ? <Sparkles size={22} /> : <Percent size={22} />}
+                </div>
+                <div>
+                  {user && userProfile?.cashbackAvailable ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-yellow-400 text-black">
+                          Cashback Desbloqueado
+                        </span>
+                        <span className="text-[11px] font-bold text-orange-100">
+                          Escolha na sacola ou checkout
+                        </span>
+                      </div>
+                      <h3 className="text-sm sm:text-lg font-black uppercase tracking-tight mt-0.5">
+                        Você tem 10% de Cashback disponível neste pedido!
+                      </h3>
+                      <p className="text-[11px] sm:text-xs font-medium text-purple-100 mt-0.5">
+                        Escolha entre <strong>10% OFF no pedido + frete</strong> OU <strong>Frete Grátis Cashback</strong> (não cobrado de você).
+                      </p>
+                    </>
+                  ) : user ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#4E2A84] text-white">
+                          Cashback Nickel 10%
+                        </span>
+                        <span className="text-[11px] font-bold text-emerald-700">
+                          Google conectado ({user.displayName?.split(' ')[0] || 'Cliente'})
+                        </span>
+                      </div>
+                      <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-stone-900 mt-0.5">
+                        {totalCartBase >= 100
+                          ? '✅ Este pedido já garante 10% de Cashback na próxima compra!'
+                          : `Pedidos a partir de R$ 100,00 liberam 10% de Cashback na próxima compra!`}
+                      </h3>
+                      <p className="text-[11px] sm:text-xs font-semibold text-stone-600 mt-0.5">
+                        {totalCartBase >= 100
+                          ? 'Ao finalizar seu pedido de R$ 100+, seu próximo pedido terá 10% OFF geral ou Frete Grátis.'
+                          : `Faltam R$ ${(100 - totalCartBase).toFixed(2).replace('.', ',')} nos itens da sacola para liberar 10% de Cashback para a próxima compra.`}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#4E2A84] text-white">
+                          Cashback 10% + 1ª Compra
+                        </span>
+                        <span className="text-[11px] font-bold text-[#F28B20]">
+                          Exclusivo com Login Google
+                        </span>
+                      </div>
+                      <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-stone-900 mt-0.5">
+                        Temos Cashback na Nickel Lanches!
+                      </h3>
+                      <p className="text-[11px] sm:text-xs font-semibold text-stone-600 mt-0.5">
+                        Entre com o Google: pedidos de <strong>R$ 100+</strong> liberam <strong>10% de Cashback</strong> na próxima compra (10% OFF geral ou Frete Grátis), e a <strong>1ª compra (PRIMEIRA10)</strong> também exige Google!
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {user && userProfile?.cashbackAvailable ? (
+                  <button
+                    type="button"
+                    onClick={() => openCart()}
+                    className="px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black font-black text-xs uppercase tracking-wider shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Escolher Benefício
+                  </button>
+                ) : !user ? (
+                  <button
+                    type="button"
+                    onClick={handleGoogleLogin}
+                    className="px-3.5 py-2 rounded-xl bg-[#4E2A84] hover:bg-[#3d2069] text-white font-black text-xs uppercase tracking-wider shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <LogIn size={14} /> Entrar c/ Google
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('cashback')}
+                  className={`px-3 py-2 rounded-xl font-black text-xs uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+                    user && userProfile?.cashbackAvailable
+                      ? 'bg-white/15 hover:bg-white/25 text-white border border-white/30'
+                      : 'bg-white hover:bg-stone-100 text-stone-800 border border-stone-300'
+                  }`}
+                >
+                  Como Funciona
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="bg-stone-50 border-2 border-stone-200 rounded-2xl md:rounded-3xl p-3.5 sm:p-6 mb-5 md:mb-8 shadow-xs md:shadow-sm">
             <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center mb-3.5 md:mb-6 gap-3 md:gap-4">
               <div className="flex items-center gap-2.5 md:gap-3">
@@ -1195,6 +1423,17 @@ export default function App() {
               </button>
             )}
             <button onClick={() => { document.getElementById('quem-somos')?.scrollIntoView({ behavior: 'smooth' }); }} className="text-xs xl:text-sm font-bold uppercase tracking-wider text-stone-700 hover:text-[#F28B20] transition-colors whitespace-nowrap px-2 py-1.5 rounded-lg hover:bg-stone-50">Quem Somos</button>
+            <button
+              onClick={() => setActiveModal('cashback')}
+              className={`text-xs xl:text-sm font-black uppercase tracking-wider transition-colors flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 rounded-full border cursor-pointer ${
+                user && userProfile?.cashbackAvailable
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-purple-50 text-[#4E2A84] border-purple-200 hover:bg-purple-100'
+              }`}
+            >
+              <Percent size={14} />
+              <span>{user && userProfile?.cashbackAvailable ? 'Cashback 10% Ativo' : 'Cashback 10%'}</span>
+            </button>
             <button onClick={() => navigateToView('game')} className="text-xs xl:text-sm font-black uppercase tracking-wider text-[#4E2A84] hover:text-[#F28B20] transition-all flex items-center gap-1.5 group whitespace-nowrap px-2.5 py-1.5 rounded-lg hover:bg-purple-50">
               <img src="/game-icon.svg" alt="Game" className="w-6 h-6 object-contain drop-shadow-sm group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200" />
               <span className="bg-gradient-to-r from-[#4E2A84] to-[#F28B20] bg-clip-text text-transparent group-hover:text-[#F28B20]">Minigame</span>
@@ -1247,6 +1486,9 @@ export default function App() {
                   </button>
                   <button onClick={() => { setIsMobileMenuOpen(false); document.getElementById('quem-somos')?.scrollIntoView({ behavior: 'smooth' }); }} className="text-left px-4 py-3 font-bold text-sm text-stone-700 uppercase tracking-wide hover:bg-stone-50 transition-colors border-t border-stone-100">
                     Quem Somos
+                  </button>
+                  <button onClick={() => { setIsMobileMenuOpen(false); setActiveModal('cashback'); }} className="text-left px-4 py-3 font-black text-sm text-[#4E2A84] uppercase tracking-wide hover:bg-purple-50 transition-colors flex items-center gap-2 border-t border-stone-100">
+                    <Percent size={16} className="text-[#F28B20]" /> {user && userProfile?.cashbackAvailable ? 'Cashback 10% (Ativo!)' : 'Cashback 10% Nickel'}
                   </button>
                   <button onClick={() => { setIsMobileMenuOpen(false); setActiveModal('payments'); }} className="text-left px-4 py-3 font-bold text-sm text-stone-700 uppercase tracking-wide hover:bg-stone-50 transition-colors flex items-center gap-2 border-t border-stone-100">
                     <CreditCard size={16} className="text-[#F28B20]" /> Formas de Pagamento
@@ -1360,32 +1602,98 @@ export default function App() {
         <ProfileView onClose={() => navigateToView('menu')} orderHistory={orderHistory} onPlayGame={() => navigateToView('game')}
           user={user} 
           userProfile={userProfile} 
-          onLogin={signInWithGoogle} 
+          onLogin={handleGoogleLogin} 
           onLogout={signOut} 
         />
       )}
 
 
-      {/* Cookie Banner */}
-      <AnimatePresence>
-        {showCookies && (
-          <motion.div 
-            initial={{ opacity: 0, y: 100 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 100 }}
-            className="fixed bottom-4 left-4 right-4 md:right-auto md:w-96 bg-white border-4 border-black rounded-2xl p-6 shadow-[8px_8px_0px_#000] z-[110]"
-          >
-            <h3 className="text-xl font-display uppercase text-black comic-text-bold tracking-wide mb-2">🍪 Biscoitos? Digo, Cookies!</h3>
-            <p className="text-sm font-bold text-zinc-600 mb-4">Usamos cookies para melhorar sua experiência intergaláctica e salvar seus XP.</p>
-            <button 
-              onClick={handleAcceptCookies}
-              className="w-full py-2 bg-zinc-900 text-yellow-400 border-2 border-black font-display tracking-widest uppercase rounded-xl hover:bg-zinc-800 shadow-[2px_2px_0px_#000] hover:shadow-[4px_4px_0px_#000] transition-all hover:-translate-y-1"
-            >
-              Aceitar Tudo
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Cookie Banner + Pop-up Inicial de Cashback & 1ª Compra */}
+      {(showCookies || (showCashbackPopup && view === 'menu')) && (
+        <div className="fixed bottom-4 left-4 right-4 flex flex-col-reverse md:flex-row md:items-end md:justify-between gap-3 pointer-events-none z-[120]">
+          <AnimatePresence>
+            {showCookies && (
+              <motion.div
+                initial={{ opacity: 0, y: 100 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 100 }}
+                className="pointer-events-auto w-full md:w-96 bg-white border-4 border-black rounded-2xl p-5 sm:p-6 shadow-[8px_8px_0px_#000]"
+              >
+                <h3 className="text-lg sm:text-xl font-display uppercase text-black comic-text-bold tracking-wide mb-2">🍪 Biscoitos? Digo, Cookies!</h3>
+                <p className="text-xs sm:text-sm font-bold text-zinc-600 mb-4">Usamos cookies para melhorar sua experiência intergaláctica e salvar seus XP.</p>
+                <button
+                  onClick={handleAcceptCookies}
+                  className="w-full py-2 bg-zinc-900 text-yellow-400 border-2 border-black font-display tracking-widest uppercase rounded-xl hover:bg-zinc-800 shadow-[2px_2px_0px_#000] hover:shadow-[4px_4px_0px_#000] transition-all hover:-translate-y-1 cursor-pointer"
+                >
+                  Aceitar Tudo
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
+            {showCashbackPopup && view === 'menu' && (
+              <motion.div
+                initial={{ opacity: 0, y: 60, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 60, scale: 0.96 }}
+                className="pointer-events-auto w-full md:w-80 md:ml-auto bg-gradient-to-br from-[#4E2A84] via-purple-900 to-stone-900 text-white border-2 border-[#F28B20] rounded-2xl p-3.5 shadow-[0_12px_30px_rgba(0,0,0,0.4)] relative"
+              >
+                <button
+                  type="button"
+                  onClick={handleDismissCashbackPopup}
+                  aria-label="Fechar aviso de cashback"
+                  className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <X size={13} />
+                </button>
+
+                <div className="flex items-center gap-1.5 mb-1 pr-7">
+                  <h3 className="text-sm font-black uppercase tracking-tight leading-tight text-white">
+                    💰 Temos Cashback na Nickel!
+                  </h3>
+                  {user && userProfile?.cashbackAvailable && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-stone-950 text-[9px] font-black uppercase shrink-0">
+                      10% Ativo
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-purple-100 font-medium leading-snug mb-2.5">
+                  Entre com o <strong className="text-yellow-300">Google</strong>: pedidos de <strong className="text-white">R$ 100+</strong> liberam <strong className="text-yellow-300">10% de Cashback</strong> na próxima compra (10% OFF geral ou Frete Grátis). <strong className="text-orange-200">1ª Compra (PRIMEIRA10)</strong> também exige Google.
+                </p>
+
+                <div className="flex items-center gap-1.5">
+                  {!user ? (
+                    <button
+                      type="button"
+                      onClick={() => { handleDismissCashbackPopup(); handleGoogleLogin(); }}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-yellow-400 hover:bg-yellow-300 text-black font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1 shadow-sm transition-colors cursor-pointer"
+                    >
+                      <LogIn size={13} /> Entrar Google
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => { handleDismissCashbackPopup(); navigateToView('store'); }}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#F28B20] hover:bg-orange-500 text-white font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1 shadow-sm transition-colors cursor-pointer"
+                    >
+                      <ShoppingBag size={13} /> Pedir Agora
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => { handleDismissCashbackPopup(); setActiveModal('cashback'); }}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] uppercase tracking-wider transition-colors cursor-pointer"
+                  >
+                    Regras
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
 
       {/* Back Button (Floating) */}
       {(view !== 'menu' || isCartOpen || isCheckoutOpen || selectedProduct) && (
@@ -1591,6 +1899,94 @@ export default function App() {
                   </div>
                 </>
               )}
+              {activeModal === 'cashback' && (
+                <>
+                  <div className="flex items-center gap-3 mb-4">
+                    <div className="w-12 h-12 rounded-2xl bg-purple-100 text-[#4E2A84] flex items-center justify-center shrink-0">
+                      <Percent size={24} />
+                    </div>
+                    <div>
+                      <h2 className="text-2xl font-black uppercase text-[#4E2A84] leading-tight">Cashback 10% & 1ª Compra</h2>
+                      <p className="text-xs text-stone-500 font-bold uppercase tracking-wider">Regras Oficiais • Nickel Lanches</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 text-stone-700 text-sm leading-relaxed">
+                    <div className={`p-4 rounded-2xl border-2 ${
+                      user && userProfile?.cashbackAvailable
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                        : 'bg-purple-50 border-purple-200 text-stone-800'
+                    }`}>
+                      <p className="font-black uppercase text-xs tracking-wider mb-1">
+                        {user
+                          ? userProfile?.cashbackAvailable
+                            ? '🎉 Seu Cashback de 10% está DISPONÍVEL!'
+                            : `Conta conectada: ${user.displayName || user.email}`
+                          : '🔐 Login com Google obrigatório'}
+                      </p>
+                      <p className="text-xs font-medium">
+                        {user && userProfile?.cashbackAvailable
+                          ? 'Você já pode selecionar na Sacola ou no Checkout se prefere 10% OFF geral (lanche + frete) ou Frete Grátis Cashback neste pedido.'
+                          : user
+                            ? 'Faça um pedido de R$ 100,00 ou mais logado com o Google para liberar 10% de Cashback na sua próxima compra.'
+                            : 'Para acumular e usar seu Cashback de 10% ou o cupom PRIMEIRA10 (10% OFF na 1ª compra), entre com sua conta Google.'}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="bg-stone-50 border border-stone-200 rounded-2xl p-4 space-y-1.5">
+                        <div className="font-black text-[#4E2A84] uppercase flex items-center gap-1.5">
+                          <Percent size={15} /> Opção 1: 10% OFF Geral
+                        </div>
+                        <p className="text-stone-600 font-medium">
+                          Desconta <strong>10% do valor total</strong> — somando <strong>lanches + taxa de entrega</strong> juntos.
+                        </p>
+                      </div>
+                      <div className="bg-stone-50 border border-stone-200 rounded-2xl p-4 space-y-1.5">
+                        <div className="font-black text-emerald-700 uppercase flex items-center gap-1.5">
+                          <Truck size={15} /> Opção 2: Frete Grátis
+                        </div>
+                        <p className="text-stone-600 font-medium">
+                          Zera o valor do frete na sua conta final — o frete sai apenas na comanda como <strong>FRETE GRÁTIS CASHBACK</strong>, sem custo para você.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="bg-orange-50 border border-orange-200 rounded-2xl p-4 text-xs text-stone-700 space-y-1">
+                      <p className="font-black text-orange-800 uppercase">🎁 Primeira Compra (Cupom PRIMEIRA10)</p>
+                      <p className="font-medium">
+                        Garante <strong>10% de desconto</strong> no seu 1º pedido na Nickel Lanches. Funciona exclusivamente para clientes logados com o Google que ainda não realizaram pedido anterior.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap justify-end gap-2">
+                    {!user ? (
+                      <button
+                        type="button"
+                        onClick={() => { setActiveModal(null); handleGoogleLogin(); }}
+                        className="px-5 py-2.5 bg-[#4E2A84] text-white font-black text-xs uppercase tracking-wider rounded-xl hover:bg-[#3d2069] transition-colors flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <LogIn size={15} /> Entrar com Google
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => { setActiveModal(null); navigateToView('store'); }}
+                        className="px-5 py-2.5 bg-[#F28B20] text-white font-black text-xs uppercase tracking-wider rounded-xl hover:bg-orange-600 transition-colors cursor-pointer"
+                      >
+                        Ir para o Cardápio
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setActiveModal(null)}
+                      className="px-5 py-2.5 bg-stone-200 text-stone-800 font-black text-xs uppercase tracking-wider rounded-xl hover:bg-stone-300 transition-colors cursor-pointer"
+                    >
+                      Fechar
+                    </button>
+                  </div>
+                </>
+              )}
             </motion.div>
           </motion.div>
         )}
@@ -1606,6 +2002,11 @@ export default function App() {
             total={totalCart}
             discountAmount={discountAmount}
             onConfirm={handleCheckout}
+            user={user}
+            userProfile={userProfile}
+            onLogin={handleGoogleLogin}
+            cashbackChoice={cashbackChoice}
+            setCashbackChoice={handleSelectCashbackChoice}
           />
 
           <CartDrawer 
@@ -1622,6 +2023,12 @@ export default function App() {
             discountAmount={discountAmount}
             totalCart={totalCart}
             onCheckout={() => { setIsCartOpen(false); openCheckout(); }}
+            user={user}
+            userProfile={userProfile}
+            hasPreviousOrders={orderHistory.length > 0}
+            onLogin={handleGoogleLogin}
+            cashbackChoice={cashbackChoice}
+            setCashbackChoice={handleSelectCashbackChoice}
           />
 
           <ProductModal 

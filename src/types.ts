@@ -57,4 +57,9 @@ export interface OrderInfo {
   receiptFileName?: string;
   receiptSummary?: string;
   whatsappMessage?: string;
+  deliveryFee?: number;
+  originalDeliveryFee?: number;
+  cashbackMode?: 'none' | 'discount_10' | 'free_shipping';
+  freeShippingCashback?: boolean;
+  cashbackDiscountAmount?: number;
 }

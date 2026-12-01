@@ -277,17 +277,23 @@ export function buildReceiptEscPos(
   if (!isKitchenOnly) {
     b.divider('=', width);
     const fee = Number(order.deliveryFee) || 0;
+    const origFee = Number(order.originalDeliveryFee) || 0;
+    const isFreeShippingCashback = Boolean(order.freeShippingCashback || order.cashbackMode === 'free_shipping');
+    const isDiscount10Cashback = order.cashbackMode === 'discount_10';
     const total = Number(order.totalPrice) || 0;
     const discount = Math.max(0, (subtotal + fee) - total);
 
-    if (fee > 0 || discount > 0.01) {
+    if (fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) {
       b.twoColumns('Subtotal Itens:', `R$ ${subtotal.toFixed(2).replace('.', ',')}`, width);
     }
     if (discount > 0.01) {
-      b.twoColumns('Desconto:', `-R$ ${discount.toFixed(2).replace('.', ',')}`, width);
+      b.twoColumns(isDiscount10Cashback ? 'Cashback 10%:' : 'Desconto:', `-R$ ${discount.toFixed(2).replace('.', ',')}`, width);
     }
     if (fee > 0) {
       b.twoColumns('Taxa de Entrega:', `R$ ${fee.toFixed(2).replace('.', ',')}`, width);
+    } else if (isFreeShippingCashback) {
+      b.twoColumns('Taxa de Entrega:', origFee > 0 ? `R$ ${origFee.toFixed(2).replace('.', ',')}` : 'R$ 0,00', width);
+      b.bold(true).twoColumns('FRETE GRATIS CASHBACK:', origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO', width).bold(false);
     }
     b.divider('=', width);
     b.bold(true).textSize('large').twoColumns('TOTAL:', `R$ ${total.toFixed(2).replace('.', ',')}`, width).textSize('normal').bold(false);

@@ -228,6 +228,9 @@ async function createStripeSessionDirectAPI(payload: CreateCheckoutPayload): Pro
     piParams.append('metadata[receiptAuthCode]', String(orderDetails?.receiptAuthCode || ''));
     piParams.append('metadata[paymentType]', 'pix_online');
     piParams.append('metadata[total]', orderDetails?.totalToPay ? String(orderDetails.totalToPay) : '');
+    piParams.append('metadata[cashbackMode]', String(orderDetails?.cashbackMode || ''));
+    piParams.append('metadata[originalDeliveryFee]', orderDetails?.originalDeliveryFee !== undefined ? String(orderDetails.originalDeliveryFee) : '');
+    piParams.append('metadata[freeShippingCashback]', orderDetails?.freeShippingCashback ? 'true' : '');
 
     const piRes = await fetch('https://api.stripe.com/v1/payment_intents', {
       method: 'POST',
@@ -332,6 +335,9 @@ async function createStripeSessionDirectAPI(payload: CreateCheckoutPayload): Pro
   params.append('metadata[receiptAuthCode]', String(orderDetails?.receiptAuthCode || ''));
   params.append('metadata[paymentType]', paymentType);
   params.append('metadata[total]', orderDetails?.totalToPay ? String(orderDetails.totalToPay) : '');
+  params.append('metadata[cashbackMode]', String(orderDetails?.cashbackMode || ''));
+  params.append('metadata[originalDeliveryFee]', orderDetails?.originalDeliveryFee !== undefined ? String(orderDetails.originalDeliveryFee) : '');
+  params.append('metadata[freeShippingCashback]', orderDetails?.freeShippingCashback ? 'true' : '');
 
   if (orderDetails?.email && typeof orderDetails.email === 'string' && orderDetails.email.includes('@')) {
     params.append('customer_email', orderDetails.email);

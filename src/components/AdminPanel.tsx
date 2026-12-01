@@ -869,6 +869,23 @@ function OrdersKanban({ orders, setOrderToPrint, printSettings, setPrintSettings
                       </div>
                     )}
 
+                    {(order.freeShippingCashback || order.cashbackMode === 'free_shipping') && (
+                      <div className="my-1.5 px-2 py-1 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
+                        <span>FRETE GRÁTIS CASHBACK</span>
+                        <span>
+                          {Number(order.originalDeliveryFee) > 0
+                            ? `Frete R$ ${Number(order.originalDeliveryFee).toFixed(2).replace('.', ',')} (Isento)`
+                            : 'Não cobrado'}
+                        </span>
+                      </div>
+                    )}
+                    {order.cashbackMode === 'discount_10' && (
+                      <div className="my-1.5 px-2 py-1 rounded-md bg-purple-100 border border-purple-300 text-purple-900 text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
+                        <span>CASHBACK 10% GERAL</span>
+                        <span>Ped + Frete</span>
+                      </div>
+                    )}
+
                     <div className="flex justify-between items-center border-t border-dashed border-stone-200 pt-2 flex-wrap gap-1">
                       <div className="flex items-center gap-1.5">
                         <span className="font-black text-amber-700">R$ {order.totalPrice.toFixed(2)}</span>
@@ -950,6 +967,23 @@ function OrdersKanban({ orders, setOrderToPrint, printSettings, setPrintSettings
                               <span className="break-words font-black">{it.name}</span>
                             </div>
                           ))}
+                        </div>
+                      )}
+
+                      {(order.freeShippingCashback || order.cashbackMode === 'free_shipping') && (
+                        <div className="my-1.5 px-2 py-1 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
+                          <span>FRETE GRÁTIS CASHBACK</span>
+                          <span>
+                            {Number(order.originalDeliveryFee) > 0
+                              ? `Frete R$ ${Number(order.originalDeliveryFee).toFixed(2).replace('.', ',')} (Isento)`
+                              : 'Não cobrado'}
+                          </span>
+                        </div>
+                      )}
+                      {order.cashbackMode === 'discount_10' && (
+                        <div className="my-1.5 px-2 py-1 rounded-md bg-purple-100 border border-purple-300 text-purple-900 text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
+                          <span>CASHBACK 10% GERAL</span>
+                          <span>Ped + Frete</span>
                         </div>
                       )}
 
@@ -1710,9 +1744,25 @@ function OrderEditModal({ order, onClose, onSave, onPrint }: any) {
                 </div>
               ))}
             </div>
-            <div className="mt-4 pt-4 border-t-2 border-stone-300 flex justify-between items-center">
-              <span className="font-bold uppercase text-stone-600">Total do Pedido</span>
-              <span className="font-black text-2xl text-black">R$ {order.totalPrice.toFixed(2)}</span>
+            <div className="mt-4 pt-4 border-t-2 border-stone-300 space-y-2">
+              {(order.freeShippingCashback || order.cashbackMode === 'free_shipping') && (
+                <div className="flex justify-between items-center text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
+                  <span>FRETE GRÁTIS CASHBACK</span>
+                  <span>
+                    Taxa na comanda: R$ {(Number(order.originalDeliveryFee) || 0).toFixed(2).replace('.', ',')} (Não cobrado)
+                  </span>
+                </div>
+              )}
+              {order.cashbackMode === 'discount_10' && (
+                <div className="flex justify-between items-center text-xs font-black text-purple-800 bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-lg">
+                  <span>CASHBACK 10% GERAL (LANCHE + FRETE)</span>
+                  <span>-R$ {(Number(order.cashbackDiscountAmount) || 0).toFixed(2).replace('.', ',')}</span>
+                </div>
+              )}
+              <div className="flex justify-between items-center">
+                <span className="font-bold uppercase text-stone-600">Total do Pedido</span>
+                <span className="font-black text-2xl text-black">R$ {order.totalPrice.toFixed(2)}</span>
+              </div>
             </div>
           </div>
         </div>

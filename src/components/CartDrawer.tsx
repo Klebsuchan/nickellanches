@@ -1,9 +1,11 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Trash2, Lock, AlertCircle, CreditCard, QrCode, Banknote, ShieldCheck, Sparkles } from 'lucide-react';
+import { X, Trash2, Lock, AlertCircle, CreditCard, QrCode, ShieldCheck, Sparkles, LogIn, CheckCircle2, Truck, Percent } from 'lucide-react';
 import { CartItem } from '../types';
 import RenderWithNickel from './RenderWithNickel';
 import { getStoreStatus } from '../lib/storeHours';
+import { User as FirebaseUser } from 'firebase/auth';
+import { UserProfile } from '../lib/db';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -19,12 +21,26 @@ interface CartDrawerProps {
   discountAmount: number;
   totalCart: number;
   onCheckout: (isTest?: boolean) => void;
+  user?: FirebaseUser | null;
+  userProfile?: UserProfile | null;
+  hasPreviousOrders?: boolean;
+  onLogin?: () => void;
+  cashbackChoice?: 'none' | 'discount_10' | 'free_shipping';
+  setCashbackChoice?: (choice: 'none' | 'discount_10' | 'free_shipping') => void;
 }
 
 export default function CartDrawer({
   isOpen, onClose, cart, onRemoveItem, discountCode, setDiscountCode, onApplyDiscount,
-  appliedDiscount, totalCartBase, discountAmount, totalCart, onCheckout, onRemoveDiscount
+  appliedDiscount, totalCartBase, discountAmount, totalCart, onCheckout, onRemoveDiscount,
+  user, userProfile, hasPreviousOrders = false, onLogin,
+  cashbackChoice = 'none', setCashbackChoice
 }: CartDrawerProps) {
+  const hasCashbackAvailable = Boolean(user && userProfile?.cashbackAvailable);
+  const isFirstPurchaseEligible = Boolean(user && !userProfile?.firstPurchaseUsed && !hasPreviousOrders);
+  const cashbackPreviewDiscount = cashbackChoice === 'discount_10' ? totalCartBase * 0.10 : 0;
+  const displayedTotal = Math.max(0, cashbackChoice === 'discount_10' ? totalCartBase - cashbackPreviewDiscount : totalCart);
+  const remainingForCashback = Math.max(0, 100 - displayedTotal);
+
   return (
     <AnimatePresence>
       {isOpen && (
@@ -100,33 +116,143 @@ export default function CartDrawer({
             </div>
 
             {cart.length > 0 && (
-              <div className="p-6 bg-white border-t-4 border-black">
-                {/* Lembrete: 10% DE DESCONTO PARA A PRIMEIRA COMPRA */}
-                <div className="mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-amber-50 to-purple-50 border-2 border-dashed border-[#F28B20] flex items-center justify-between gap-2.5 shadow-2xs">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-2xl shrink-0 animate-bounce">🎁</span>
-                    <div className="min-w-0">
-                      <span className="font-black text-[11px] sm:text-xs text-stone-900 uppercase block tracking-tight">
-                        10% DE DESCONTO PARA A PRIMEIRA COMPRA
+              <div className="p-5 bg-white border-t-4 border-black max-h-[62vh] overflow-y-auto">
+                {/* ABA / PAINEL DE CASHBACK NICKEL */}
+                {hasCashbackAvailable ? (
+                  <div className="mb-3.5 p-3.5 rounded-2xl bg-gradient-to-br from-purple-50 via-white to-amber-50 border-2 border-[#4E2A84] shadow-xs space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase text-[#4E2A84]">
+                        <Sparkles size={15} className="text-[#F28B20]" /> Você tem 10% de Cashback!
                       </span>
-                      <span className="text-[10px] sm:text-[11px] text-stone-600 font-medium block">
-                        Use o cupom <span className="font-mono font-black text-[#4E2A84] bg-white px-1.5 py-0.5 rounded border border-purple-200">PRIMEIRA10</span>
+                      <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full uppercase">
+                        Disponível
                       </span>
                     </div>
+                    <p className="text-[11px] font-semibold text-stone-600 leading-snug">
+                      Escolha <strong>apenas um</strong> benefício para esta compra (ou selecione no checkout):
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCashbackChoice?.(cashbackChoice === 'discount_10' ? 'none' : 'discount_10')}
+                        className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          cashbackChoice === 'discount_10'
+                            ? 'bg-[#4E2A84] text-white border-[#4E2A84] shadow-sm'
+                            : 'bg-white text-stone-800 border-stone-200 hover:border-[#4E2A84]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1 text-[11px] font-black uppercase">
+                          <Percent size={12} /> 10% Geral
+                        </div>
+                        <div className={`text-[10px] mt-0.5 font-medium ${cashbackChoice === 'discount_10' ? 'text-purple-100' : 'text-stone-500'}`}>
+                          Desconta lanche + frete
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCashbackChoice?.(cashbackChoice === 'free_shipping' ? 'none' : 'free_shipping')}
+                        className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          cashbackChoice === 'free_shipping'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                            : 'bg-white text-stone-800 border-stone-200 hover:border-emerald-500'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1 text-[11px] font-black uppercase">
+                          <Truck size={12} /> Frete Grátis
+                        </div>
+                        <div className={`text-[10px] mt-0.5 font-medium ${cashbackChoice === 'free_shipping' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                          Não cobra frete de você
+                        </div>
+                      </button>
+                    </div>
                   </div>
-                  {appliedDiscount === null && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDiscountCode('PRIMEIRA10');
-                        onApplyDiscount('PRIMEIRA10');
-                      }}
-                      className="shrink-0 bg-[#F28B20] hover:bg-orange-600 active:scale-95 text-white text-[11px] font-black px-3 py-1.5 rounded-xl uppercase tracking-wider transition-all shadow-xs cursor-pointer"
-                    >
-                      Aplicar
-                    </button>
-                  )}
-                </div>
+                ) : user ? (
+                  <div className="mb-3.5 p-3 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between font-black text-[#4E2A84] uppercase text-[11px]">
+                      <span>💰 Cashback 10% (Pedidos R$ 100+)</span>
+                      <span>{Math.min(100, Math.round((displayedTotal / 100) * 100))}%</span>
+                    </div>
+                    <div className="w-full h-2 bg-purple-200/70 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-[#4E2A84] to-[#F28B20] transition-all duration-300"
+                        style={{ width: `${Math.min(100, Math.round((displayedTotal / 100) * 100))}%` }}
+                      />
+                    </div>
+                    {remainingForCashback === 0 ? (
+                      <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 size={13} className="shrink-0" />
+                        Pedido de R$ 100+! Você ganha 10% de Cashback (ou Frete Grátis) para a próxima compra!
+                      </p>
+                    ) : (
+                      <p className="text-[11px] font-medium text-stone-600">
+                        Faltam <strong className="text-[#4E2A84]">R$ {remainingForCashback.toFixed(2).replace('.', ',')}</strong> para ganhar <strong>10% de Cashback</strong> na próxima compra!
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mb-3.5 p-3 rounded-2xl bg-purple-50/80 border border-purple-200 flex items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <span className="font-black text-[11px] text-[#4E2A84] uppercase block">
+                        💰 Cashback 10% em compras de R$ 100+
+                      </span>
+                      <span className="text-[10px] text-stone-600 font-medium block leading-snug">
+                        Entre com o Google para salvar e usar seu cashback ou cupom de 1ª compra!
+                      </span>
+                    </div>
+                    {onLogin && (
+                      <button
+                        type="button"
+                        onClick={onLogin}
+                        className="shrink-0 bg-[#4E2A84] hover:bg-[#3d2069] text-white text-[10px] font-black px-2.5 py-2 rounded-xl uppercase tracking-wider flex items-center gap-1 cursor-pointer shadow-xs"
+                      >
+                        <LogIn size={12} /> Google
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Lembrete: 10% DE DESCONTO PARA A PRIMEIRA COMPRA (EXCLUSIVO LOGIN GOOGLE) */}
+                {(!user || isFirstPurchaseEligible) && (
+                  <div className="mb-3.5 p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-amber-50 to-purple-50 border-2 border-dashed border-[#F28B20] flex items-center justify-between gap-2.5 shadow-2xs">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="text-2xl shrink-0">🎁</span>
+                      <div className="min-w-0">
+                        <span className="font-black text-[11px] sm:text-xs text-stone-900 uppercase block tracking-tight">
+                          10% OFF na 1ª Compra (Login Google)
+                        </span>
+                        <span className="text-[10px] sm:text-[11px] text-stone-600 font-medium block">
+                          {user ? (
+                            <>Cupom <span className="font-mono font-black text-[#4E2A84] bg-white px-1.5 py-0.5 rounded border border-purple-200">PRIMEIRA10</span> liberado!</>
+                          ) : (
+                            <>Apenas com login Google para ativar <span className="font-mono font-black text-[#4E2A84]">PRIMEIRA10</span></>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                    {!user && onLogin ? (
+                      <button
+                        type="button"
+                        onClick={onLogin}
+                        className="shrink-0 bg-[#4E2A84] hover:bg-[#3d2069] active:scale-95 text-white text-[10px] font-black px-3 py-1.5 rounded-xl uppercase tracking-wider transition-all shadow-xs cursor-pointer flex items-center gap-1"
+                      >
+                        <LogIn size={12} /> Entrar
+                      </button>
+                    ) : (
+                      appliedDiscount === null && cashbackChoice === 'none' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDiscountCode('PRIMEIRA10');
+                            onApplyDiscount('PRIMEIRA10');
+                          }}
+                          className="shrink-0 bg-[#F28B20] hover:bg-orange-600 active:scale-95 text-white text-[11px] font-black px-3 py-1.5 rounded-xl uppercase tracking-wider transition-all shadow-xs cursor-pointer"
+                        >
+                          Aplicar
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
 
                 <div className="flex gap-2 mb-4">
                   <input 
@@ -134,7 +260,7 @@ export default function CartDrawer({
                     placeholder="Cupom de Desconto" 
                     value={discountCode}
                     onChange={(e) => setDiscountCode(e.target.value)}
-                    disabled={appliedDiscount !== null}
+                    disabled={appliedDiscount !== null || cashbackChoice !== 'none'}
                     className="flex-1 border-2 border-black rounded-lg px-4 font-bold uppercase placeholder:normal-case outline-none focus:ring-4 focus:ring-yellow-400/50 disabled:bg-stone-100 disabled:text-stone-500"
                   />
                   {appliedDiscount !== null ? (
@@ -146,32 +272,46 @@ export default function CartDrawer({
                     </button>
                   ) : (
                     <button 
-                      onClick={onApplyDiscount}
-                      className="px-6 py-2 bg-black text-yellow-400 font-bold uppercase rounded-lg hover:bg-stone-800 transition-colors"
+                      onClick={() => onApplyDiscount()}
+                      disabled={cashbackChoice !== 'none'}
+                      className="px-6 py-2 bg-black text-yellow-400 font-bold uppercase rounded-lg hover:bg-stone-800 transition-colors disabled:opacity-40"
                     >
                       Aplicar
                     </button>
                   )}
                 </div>
                 
-                <div className="space-y-2 mb-6 font-bold text-sm">
+                <div className="space-y-2 mb-5 font-bold text-sm">
                   <div className="flex justify-between text-stone-500">
                     <span>Subtotal</span>
                     <span>R$ {totalCartBase.toFixed(2).replace('.', ',')}</span>
                   </div>
-                  {appliedDiscount !== null && (
-                    <div className="flex justify-between text-green-500">
-                      <span>Desconto</span>
-                      <span>- R$ {discountAmount.toFixed(2).replace('.', ',')}</span>
+                  {cashbackChoice === 'discount_10' ? (
+                    <div className="flex justify-between text-[#4E2A84]">
+                      <span>Cashback 10% (Lanches + Frete)</span>
+                      <span>- R$ {cashbackPreviewDiscount.toFixed(2).replace('.', ',')}</span>
                     </div>
+                  ) : (
+                    appliedDiscount !== null && (
+                      <div className="flex justify-between text-green-500">
+                        <span>Desconto ({discountCode})</span>
+                        <span>- R$ {discountAmount.toFixed(2).replace('.', ',')}</span>
+                      </div>
+                    )
                   )}
                   <div className="flex justify-between text-stone-500 font-bold uppercase text-xs pt-2">
                     <span>Frete</span>
-                    <span className="text-right">Calculado no Checkout</span>
+                    <span className={`text-right ${cashbackChoice === 'free_shipping' ? 'text-emerald-600 font-black' : ''}`}>
+                      {cashbackChoice === 'free_shipping'
+                        ? 'FRETE GRÁTIS CASHBACK'
+                        : cashbackChoice === 'discount_10'
+                          ? 'Calculado no Checkout (-10%)'
+                          : 'Calculado no Checkout'}
+                    </span>
                   </div>
                   <div className="flex justify-between text-xl text-black font-black uppercase pt-2 border-t-2 border-stone-100">
                     <span>Total</span>
-                    <span>R$ {totalCart.toFixed(2).replace('.', ',')}</span>
+                    <span>R$ {displayedTotal.toFixed(2).replace('.', ',')}</span>
                   </div>
                 </div>
 

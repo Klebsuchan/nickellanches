@@ -9,6 +9,13 @@
             "email": { "type": "string" },
             "avatarUrl": { "type": "string" },
             "xp": { "type": "number", "description": "XP points from the game" },
+            "cashbackAvailable": { "type": "boolean", "description": "Whether 10% cashback or free shipping reward is unlocked for next order" },
+            "cashbackPercent": { "type": "number", "description": "Cashback percentage unlocked (10)" },
+            "cashbackUnlockedAt": { "type": "timestamp" },
+            "cashbackSourceOrderTotal": { "type": "number" },
+            "cashbackEarnedCount": { "type": "number" },
+            "cashbackRedeemedCount": { "type": "number" },
+            "firstPurchaseUsed": { "type": "boolean", "description": "Whether the Google-authenticated first purchase 10% discount was used" },
             "createdAt": { "type": "timestamp" }
           },
           "subcollections": {
@@ -18,6 +25,11 @@
                   "items": { "type": "array" },
                   "totalPrice": { "type": "number" },
                   "totalPoints": { "type": "number" },
+                  "deliveryFee": { "type": "number" },
+                  "originalDeliveryFee": { "type": "number" },
+                  "cashbackMode": { "type": "string" },
+                  "freeShippingCashback": { "type": "boolean" },
+                  "cashbackDiscountAmount": { "type": "number" },
                   "createdAt": { "type": "timestamp" }
                 }
               }

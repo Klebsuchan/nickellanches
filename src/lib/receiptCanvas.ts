@@ -606,6 +606,9 @@ function drawSingleReceiptOnContext(
   // =========================================================================
   if (!isKitchenOnly) {
     const fee = Number(order.deliveryFee) || 0;
+    const origFee = Number(order.originalDeliveryFee) || 0;
+    const isFreeShippingCashback = Boolean(order.freeShippingCashback || order.cashbackMode === 'free_shipping');
+    const isDiscount10Cashback = order.cashbackMode === 'discount_10';
     const total = Number(order.totalPrice) || 0;
     const subtotal = subtotalCalc > 0 ? subtotalCalc : total - fee;
     const discount = Math.max(0, subtotal + fee - total);
@@ -631,21 +634,11 @@ function drawSingleReceiptOnContext(
       y += rowH;
     };
 
-    if (fee > 0 || discount > 0.01) {
+    if (fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) {
       drawKeyValRow(
         'Subtotal Itens:',
         `R$ ${subtotal.toFixed(2).replace('.', ',')}`,
         700,
-        f(18),
-        f(18),
-        f(25)
-      );
-    }
-    if (discount > 0.01) {
-      drawKeyValRow(
-        'Desconto:',
-        `-R$ ${discount.toFixed(2).replace('.', ',')}`,
-        800,
         f(18),
         f(18),
         f(25)
@@ -657,6 +650,33 @@ function drawSingleReceiptOnContext(
         `R$ ${fee.toFixed(2).replace('.', ',')}`,
         700,
         f(18),
+        f(18),
+        f(25)
+      );
+    } else if (isFreeShippingCashback) {
+      drawKeyValRow(
+        'Taxa de Entrega:',
+        origFee > 0 ? `R$ ${origFee.toFixed(2).replace('.', ',')}` : 'R$ 0,00',
+        700,
+        f(18),
+        f(18),
+        f(25)
+      );
+      drawKeyValRow(
+        'FRETE GRÁTIS CASHBACK:',
+        origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO',
+        900,
+        f(16),
+        f(17),
+        f(25)
+      );
+    }
+    if (discount > 0.01) {
+      drawKeyValRow(
+        isDiscount10Cashback ? 'Cashback 10% (Ped+Frete):' : 'Desconto:',
+        `-R$ ${discount.toFixed(2).replace('.', ',')}`,
+        800,
+        f(17),
         f(18),
         f(25)
       );

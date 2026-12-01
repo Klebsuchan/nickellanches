@@ -30,6 +30,9 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
     return sum + ((Number(item.price) + extras) * Number(item.quantity));
   }, 0) || order.totalPrice;
   const fee = Number(order.deliveryFee) || 0;
+  const origFee = Number(order.originalDeliveryFee) || 0;
+  const isFreeShippingCashback = Boolean(order.freeShippingCashback || order.cashbackMode === 'free_shipping');
+  const isDiscount10Cashback = order.cashbackMode === 'discount_10';
   const total = Number(order.totalPrice) || 0;
   const discount = Math.max(0, (subtotal + fee) - total);
   const cleanPayment = sanitizeForThermal(order.paymentMethod || 'A Confirmar');
@@ -226,7 +229,7 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
       {/* Financials / Payment (hidden if isKitchenOnly) */}
       {!isKitchenOnly && (
         <div className="pt-1 pb-2 border-t-2 border-black mb-2" style={{ borderTop: '2px solid #000' }}>
-          {(fee > 0 || discount > 0.01) && (
+          {(fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) && (
             <div className="flex justify-between text-sm font-semibold mb-0.5" style={{ color: '#000' }}>
               <span>Subtotal Itens:</span>
               <span className="font-mono">R$ {subtotal.toFixed(2).replace('.', ',')}</span>
@@ -234,16 +237,27 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
           )}
           {discount > 0.01 && (
             <div className="flex justify-between text-sm font-bold mb-0.5" style={{ color: '#000' }}>
-              <span>Desconto:</span>
+              <span>{isDiscount10Cashback ? 'Cashback 10% (Ped+Frete):' : 'Desconto:'}</span>
               <span className="font-mono">-R$ {discount.toFixed(2).replace('.', ',')}</span>
             </div>
           )}
-          {fee > 0 && (
+          {fee > 0 ? (
             <div className="flex justify-between text-sm font-semibold mb-1" style={{ color: '#000' }}>
               <span>Taxa de Entrega:</span>
               <span className="font-mono">R$ {fee.toFixed(2).replace('.', ',')}</span>
             </div>
-          )}
+          ) : isFreeShippingCashback ? (
+            <>
+              <div className="flex justify-between text-sm font-semibold mb-0.5" style={{ color: '#000' }}>
+                <span>Taxa de Entrega:</span>
+                <span className="font-mono">{origFee > 0 ? `R$ ${origFee.toFixed(2).replace('.', ',')}` : 'R$ 0,00'}</span>
+              </div>
+              <div className="flex justify-between text-sm font-black mb-1" style={{ color: '#000', fontWeight: 900 }}>
+                <span>FRETE GRÁTIS CASHBACK:</span>
+                <span className="font-mono">{origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO'}</span>
+              </div>
+            </>
+          ) : null}
 
           <div 
             className="flex justify-between items-center text-lg font-black border-y-2 border-black py-1.5 my-1.5"

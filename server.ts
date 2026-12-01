@@ -893,7 +893,10 @@ async function startServer() {
         orderId: String(orderDetails?.orderId || ''),
         receiptAuthCode: String(orderDetails?.receiptAuthCode || ''),
         paymentType: isPix ? 'pix_online' : isDebit ? 'debito_online' : 'credito_online',
-        total: orderDetails?.totalToPay ? String(orderDetails.totalToPay) : ''
+        total: orderDetails?.totalToPay ? String(orderDetails.totalToPay) : '',
+        cashbackMode: String(orderDetails?.cashbackMode || ''),
+        originalDeliveryFee: orderDetails?.originalDeliveryFee !== undefined ? String(orderDetails.originalDeliveryFee) : '',
+        freeShippingCashback: orderDetails?.freeShippingCashback ? 'true' : ''
       };
 
       // Venda Direta PIX via Stripe PaymentIntent confirmado na hora (gera QR Code e Copia e Cola oficiais da Stripe imediatamente)

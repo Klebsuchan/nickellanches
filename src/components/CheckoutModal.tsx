@@ -23,10 +23,14 @@ import {
   Navigation,
   Search,
   CheckCircle2,
-  RefreshCw
+  RefreshCw,
+  Truck,
+  Percent,
+  LogIn
 } from 'lucide-react';
 import { CartItem } from '../types';
-import { PaymentSettings, subscribeToPaymentSettings, DEFAULT_PAYMENT_SETTINGS } from '../lib/db';
+import { PaymentSettings, subscribeToPaymentSettings, DEFAULT_PAYMENT_SETTINGS, UserProfile } from '../lib/db';
+import { User as FirebaseUser } from 'firebase/auth';
 import { generatePixPayload, generatePixQRCode } from '../lib/pix';
 import { useToast } from './Toast';
 import { playSound } from '../lib/audio';
@@ -40,10 +44,18 @@ interface CheckoutModalProps {
   cart: CartItem[];
   total: number;
   discountAmount?: number;
-  onConfirm: (details: any) => void;
+  onConfirm: (details: any, customCartItems?: CartItem[], customDiscountAmount?: number) => void;
+  user?: FirebaseUser | null;
+  userProfile?: UserProfile | null;
+  onLogin?: () => void;
+  cashbackChoice?: 'none' | 'discount_10' | 'free_shipping';
+  setCashbackChoice?: (choice: 'none' | 'discount_10' | 'free_shipping') => void;
 }
 
-export default function CheckoutModal({ isOpen, onClose, cart, total, discountAmount = 0, onConfirm }: CheckoutModalProps) {
+export default function CheckoutModal({
+  isOpen, onClose, cart, total, discountAmount = 0, onConfirm,
+  user, userProfile, onLogin, cashbackChoice = 'none', setCashbackChoice
+}: CheckoutModalProps) {
   const [name, setName] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
   const [address, setAddress] = useState('');
@@ -108,6 +120,13 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
   const [stripePixNeedsActivation, setStripePixNeedsActivation] = useState<boolean>(false);
 
   const { addToast } = useToast();
+
+  // Preenche o nome automaticamente se estiver logado com Google
+  useEffect(() => {
+    if (user?.displayName && !name.trim()) {
+      setName(user.displayName);
+    }
+  }, [user?.displayName]);
 
   // Trava a rolagem da página de fundo no celular enquanto o modal estiver aberto para evitar conflito de toque
   useEffect(() => {
@@ -279,10 +298,29 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
     return cart.length > 0 && cart.some(item => (item as any).freeShipping === true);
   }, [cart]);
 
-  const deliveryFee = isFreeShippingCart ? 0 : ((address.trim() || neighborhood.trim()) ? detectedRegion.fee : 15);
-  const regionLabel = isFreeShippingCart ? 'Frete Grátis' : ((address.trim() || neighborhood.trim()) ? detectedRegion.label : 'Passo Fundo');
+  const baseDeliveryFee = isFreeShippingCart ? 0 : ((address.trim() || neighborhood.trim()) ? detectedRegion.fee : 15);
+  const hasCashbackAvailable = Boolean(user && userProfile?.cashbackAvailable);
+  const effectiveCashbackChoice: 'none' | 'discount_10' | 'free_shipping' = hasCashbackAvailable ? cashbackChoice : 'none';
+  const isCashbackDiscount10 = effectiveCashbackChoice === 'discount_10';
+  const isCashbackFreeShipping = effectiveCashbackChoice === 'free_shipping';
+
+  const originalDeliveryFee = baseDeliveryFee;
+  const deliveryFee = isCashbackFreeShipping ? 0 : baseDeliveryFee;
+  const regionLabel = isCashbackFreeShipping
+    ? 'FRETE GRÁTIS CASHBACK'
+    : isFreeShippingCart
+      ? 'Frete Grátis'
+      : ((address.trim() || neighborhood.trim()) ? detectedRegion.label : 'Passo Fundo');
   const detectedBairro = detectedRegion.detectedBairro;
-  const currentFinalTotal = total + deliveryFee;
+
+  const itemsBaseBeforeCoupon = total + discountAmount;
+  const activeCouponDiscount = effectiveCashbackChoice !== 'none' ? 0 : discountAmount;
+  const itemsAfterCoupon = effectiveCashbackChoice !== 'none' ? itemsBaseBeforeCoupon : total;
+  const cashbackDiscountAmount = isCashbackDiscount10
+    ? Number(((itemsBaseBeforeCoupon + baseDeliveryFee) * 0.10).toFixed(2))
+    : 0;
+  const effectiveTotalDiscount = activeCouponDiscount + cashbackDiscountAmount;
+  const currentFinalTotal = Math.max(0, Number((itemsAfterCoupon + deliveryFee - cashbackDiscountAmount).toFixed(2)));
 
   // Busca inteligente de ruas em Passo Fundo
   const handleAddressChange = (val: string) => {
@@ -493,6 +531,11 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
       changeFor: formattedChange,
       region: effectiveRegion,
       deliveryFee: effectiveFee,
+      originalDeliveryFee: originalDeliveryFee,
+      cashbackMode: effectiveCashbackChoice,
+      freeShippingCashback: isCashbackFreeShipping,
+      cashbackDiscountAmount: cashbackDiscountAmount,
+      userId: user?.uid || '',
       isOnlinePayment: isOnline,
       pixKey: paymentSettings.pix.key,
       totalToPay: currentFinalTotal,
@@ -510,8 +553,8 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
         const pendingData = {
           orderPayload,
           cart,
-          total,
-          discountAmount,
+          total: itemsAfterCoupon,
+          discountAmount: effectiveTotalDiscount,
           authCode,
           timestamp: Date.now()
         };
@@ -525,7 +568,7 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
         const data = await createCheckoutSessionResilient({
           items: cart,
           orderDetails: orderPayload,
-          discountAmount: discountAmount,
+          discountAmount: effectiveTotalDiscount,
           paymentMethod: paymentMethod,
           origin: safeOrigin
         });
@@ -595,7 +638,7 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
       isPaid: false,
       paymentStatus: 'pendente',
       skipWhatsApp: isPixPayment
-    });
+    }, undefined, effectiveTotalDiscount);
   };
 
   const handleDirectPixFallbackConfirm = () => {
@@ -619,6 +662,10 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
       changeFor: '',
       region: regionLabel || 'Outros bairros (Cidade)',
       deliveryFee,
+      originalDeliveryFee,
+      cashbackMode: effectiveCashbackChoice,
+      freeShippingCashback: isCashbackFreeShipping,
+      cashbackDiscountAmount,
       isOnlinePayment: true,
       pixKey: paymentSettings.pix.key,
       totalToPay: currentFinalTotal,
@@ -628,7 +675,7 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
       isPaid: false,
       paymentStatus: 'pendente',
       skipWhatsApp: true
-    });
+    }, undefined, effectiveTotalDiscount);
   };
 
   const showOnlineSection = true;
@@ -891,17 +938,144 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-stone-600 text-sm">Subtotal dos Itens:</span>
                       <span className="font-black text-lg text-stone-900">
-                        R$ {(total + discountAmount).toFixed(2).replace('.', ',')}
+                        R$ {itemsBaseBeforeCoupon.toFixed(2).replace('.', ',')}
                       </span>
                     </div>
-                    {discountAmount > 0 && (
-                      <div className="flex justify-between items-center text-green-600 font-bold">
-                        <span>Desconto (10% Primeira Compra):</span>
-                        <span>- R$ {discountAmount.toFixed(2).replace('.', ',')}</span>
+                    {isCashbackDiscount10 ? (
+                      <div className="flex justify-between items-center text-[#4E2A84] font-bold">
+                        <span>Cashback 10% (Lanches + Frete):</span>
+                        <span>- R$ {cashbackDiscountAmount.toFixed(2).replace('.', ',')}</span>
+                      </div>
+                    ) : (
+                      activeCouponDiscount > 0 && (
+                        <div className="flex justify-between items-center text-green-600 font-bold">
+                          <span>Desconto Cupom (10% Primeira Compra):</span>
+                          <span>- R$ {activeCouponDiscount.toFixed(2).replace('.', ',')}</span>
+                        </div>
+                      )
+                    )}
+                    {isCashbackFreeShipping && (
+                      <div className="flex justify-between items-center text-emerald-700 font-black">
+                        <span>Benefício Aplicado:</span>
+                        <span>🚚 FRETE GRÁTIS CASHBACK</span>
                       </div>
                     )}
                   </div>
                 </div>
+
+                {/* CASHBACK NICKEL OU LOGIN GOOGLE */}
+                {hasCashbackAvailable ? (
+                  <div className="bg-gradient-to-br from-purple-50 via-white to-amber-50 p-5 rounded-2xl border-2 border-[#4E2A84] shadow-sm space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-black uppercase text-[#4E2A84] text-sm flex items-center gap-1.5">
+                          <Sparkles size={16} className="text-[#F28B20]" /> Você tem 10% de Cashback!
+                        </h3>
+                        <p className="text-xs text-stone-600 font-medium mt-0.5">
+                          Escolha <strong>apenas um</strong> benefício para usar neste pedido:
+                        </p>
+                      </div>
+                      <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full shrink-0">
+                        Desbloqueado
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playSound('coin');
+                          setCashbackChoice?.(isCashbackDiscount10 ? 'none' : 'discount_10');
+                        }}
+                        className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          isCashbackDiscount10
+                            ? 'bg-[#4E2A84] text-white border-[#4E2A84] shadow-md'
+                            : 'bg-white text-stone-900 border-stone-200 hover:border-[#4E2A84]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-black text-xs uppercase flex items-center gap-1.5">
+                            <Percent size={14} /> 10% Desconto Geral
+                          </span>
+                          {isCashbackDiscount10 && <CheckCircle2 size={15} className="text-amber-300" />}
+                        </div>
+                        <p className={`text-[11px] font-medium leading-snug ${isCashbackDiscount10 ? 'text-purple-100' : 'text-stone-600'}`}>
+                          Desconta <strong>10% dos lanches e do frete</strong> (- R$ {((itemsBaseBeforeCoupon + baseDeliveryFee) * 0.10).toFixed(2).replace('.', ',')})
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playSound('coin');
+                          setCashbackChoice?.(isCashbackFreeShipping ? 'none' : 'free_shipping');
+                        }}
+                        className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          isCashbackFreeShipping
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-md'
+                            : 'bg-white text-stone-900 border-stone-200 hover:border-emerald-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-black text-xs uppercase flex items-center gap-1.5">
+                            <Truck size={14} /> Frete Grátis Cashback
+                          </span>
+                          {isCashbackFreeShipping && <CheckCircle2 size={15} className="text-emerald-100" />}
+                        </div>
+                        <p className={`text-[11px] font-medium leading-snug ${isCashbackFreeShipping ? 'text-emerald-100' : 'text-stone-600'}`}>
+                          {baseDeliveryFee > 0
+                            ? <>Frete de <strong>R$ {baseDeliveryFee.toFixed(2).replace('.', ',')}</strong> não é cobrado de você!</>
+                            : <>Isenção da taxa de entrega na comanda.</>}
+                        </p>
+                      </button>
+                    </div>
+
+                    {effectiveCashbackChoice !== 'none' && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setCashbackChoice?.('none')}
+                          className="text-[11px] font-bold text-stone-500 hover:text-stone-800 underline cursor-pointer"
+                        >
+                          Não usar cashback neste pedido (guardar para depois)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : !user ? (
+                  <div className="bg-purple-50 border-2 border-purple-200 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <span className="font-black text-xs uppercase text-[#4E2A84] block">
+                        💰 Quer ganhar 10% de Cashback (compras R$ 100+) ou 10% OFF na 1ª Compra?
+                      </span>
+                      <p className="text-[11px] text-stone-600 font-medium mt-0.5">
+                        Faça login com o Google agora para salvar seus benefícios e liberar seu cashback na próxima compra!
+                      </p>
+                    </div>
+                    {onLogin && (
+                      <button
+                        type="button"
+                        onClick={onLogin}
+                        className="shrink-0 bg-[#4E2A84] hover:bg-[#3d2069] text-white text-xs font-black uppercase px-4 py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                      >
+                        <LogIn size={14} /> Entrar com Google
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className={`p-3.5 rounded-2xl border text-xs flex items-center gap-2.5 ${
+                    currentFinalTotal >= 100
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-purple-50/70 border-purple-200 text-[#4E2A84]'
+                  }`}>
+                    <Sparkles size={16} className="shrink-0 text-[#F28B20]" />
+                    <span className="font-semibold">
+                      {currentFinalTotal >= 100
+                        ? 'Pedido de R$ 100,00+ logado no Google! Você vai desbloquear 10% de Cashback (ou Frete Grátis) para sua próxima compra!'
+                        : `Faltam R$ ${Math.max(0, 100 - currentFinalTotal).toFixed(2).replace('.', ',')} neste pedido para liberar 10% de Cashback na próxima compra!`}
+                    </span>
+                  </div>
+                )}
 
                 {/* Dados do Cliente e Região */}
                 <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-4">
@@ -1295,7 +1469,11 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
                 <div>
                   <span className="text-[10px] font-black text-stone-400 uppercase tracking-wider block">Total com Entrega:</span>
                   <span className="text-[11px] font-bold text-stone-600">
-                    {deliveryFee > 0 ? `Taxa Entrega: + R$ ${deliveryFee.toFixed(2).replace('.', ',')}` : '🚚 Frete Grátis'}
+                    {isCashbackFreeShipping
+                      ? `🚚 FRETE GRÁTIS CASHBACK (R$ ${originalDeliveryFee.toFixed(2).replace('.', ',')} isento)`
+                      : deliveryFee > 0
+                        ? `Taxa Entrega: + R$ ${deliveryFee.toFixed(2).replace('.', ',')}`
+                        : '🚚 Frete Grátis'}
                   </span>
                 </div>
                 <span className="text-xl font-black text-[#F28B20]">
@@ -1307,22 +1485,20 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
               <div className="hidden md:block bg-stone-50 border border-stone-200/90 rounded-2xl p-3.5 space-y-1.5 text-xs mb-3 shadow-2xs">
                 <div className="flex justify-between text-stone-600 font-semibold">
                   <span>Subtotal dos itens:</span>
-                  <span>R$ {(total + discountAmount).toFixed(2).replace('.', ',')}</span>
+                  <span>R$ {itemsBaseBeforeCoupon.toFixed(2).replace('.', ',')}</span>
                 </div>
-                {discountAmount > 0 ? (
-                  <div className="flex justify-between text-green-600 font-bold">
-                    <span>Desconto Aplicado (10% Primeira Compra):</span>
-                    <span>- R$ {discountAmount.toFixed(2).replace('.', ',')}</span>
-                  </div>
-                ) : (
-                  <div className="flex justify-between text-stone-400 font-medium text-[11px]">
-                    <span>Primeira compra? Use o cupom:</span>
-                    <span className="font-mono font-bold text-stone-700">PRIMEIRA10</span>
-                  </div>
-                )}
                 <div className="flex justify-between text-stone-600 font-semibold">
                   <span>Taxa de Entrega:</span>
-                  {deliveryFee > 0 ? (
+                  {isCashbackFreeShipping ? (
+                    <span className="text-emerald-600 font-black flex items-center gap-1.5">
+                      {originalDeliveryFee > 0 && (
+                        <span className="line-through text-stone-400 font-semibold">
+                          R$ {originalDeliveryFee.toFixed(2).replace('.', ',')}
+                        </span>
+                      )}
+                      <span>🚚 FRETE GRÁTIS CASHBACK</span>
+                    </span>
+                  ) : deliveryFee > 0 ? (
                     <span className="text-[#F28B20] font-bold">+ R$ {deliveryFee.toFixed(2).replace('.', ',')}</span>
                   ) : (
                     <span className="text-emerald-600 font-black flex items-center gap-1">
@@ -1330,6 +1506,22 @@ export default function CheckoutModal({ isOpen, onClose, cart, total, discountAm
                     </span>
                   )}
                 </div>
+                {isCashbackDiscount10 ? (
+                  <div className="flex justify-between text-[#4E2A84] font-bold">
+                    <span>Cashback 10% (Lanches + Frete):</span>
+                    <span>- R$ {cashbackDiscountAmount.toFixed(2).replace('.', ',')}</span>
+                  </div>
+                ) : activeCouponDiscount > 0 ? (
+                  <div className="flex justify-between text-green-600 font-bold">
+                    <span>Desconto Aplicado (10% Primeira Compra):</span>
+                    <span>- R$ {activeCouponDiscount.toFixed(2).replace('.', ',')}</span>
+                  </div>
+                ) : (
+                  <div className="flex justify-between text-stone-400 font-medium text-[11px]">
+                    <span>1ª compra c/ login Google:</span>
+                    <span className="font-mono font-bold text-stone-700">PRIMEIRA10</span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center pt-2 border-t border-stone-200">
                   <span className="text-stone-900 font-black text-sm uppercase">Total Final:</span>
                   <span className="text-2xl font-black text-[#F28B20]">

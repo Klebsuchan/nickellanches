@@ -1,5 +1,5 @@
-import { doc, getDoc, setDoc, updateDoc, collection, addDoc, query, orderBy, getDocs, limit, serverTimestamp } from "firebase/firestore";
-import { db } from "./firebase";
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, collection, addDoc, query, orderBy, getDocs, limit, serverTimestamp } from "firebase/firestore";
+import { db, auth } from "./firebase";
 import { User as FirebaseUser } from "firebase/auth";
 
 export interface UserProfile {
@@ -8,6 +8,13 @@ export interface UserProfile {
   avatarUrl: string;
   xp: number;
   createdAt: any;
+  cashbackAvailable?: boolean;
+  cashbackPercent?: number;
+  cashbackUnlockedAt?: any;
+  cashbackSourceOrderTotal?: number;
+  cashbackEarnedCount?: number;
+  cashbackRedeemedCount?: number;
+  firstPurchaseUsed?: boolean;
 }
 
 export interface Order {
@@ -32,10 +39,49 @@ export interface Order {
   receiptFileName?: string;
   receiptSummary?: string;
   deliveryFee?: number;
+  originalDeliveryFee?: number;
+  cashbackMode?: 'none' | 'discount_10' | 'free_shipping';
+  freeShippingCashback?: boolean;
+  cashbackDiscountAmount?: number;
+  couponCode?: string;
   changeFor?: string;
   region?: string;
   deliveryNotes?: string;
   adminNotes?: string;
+}
+
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.warn('Firestore Operation Warning:', JSON.stringify(errInfo));
+}
+
+// Validate Firestore connection once on boot
+if (typeof window !== 'undefined') {
+  getDocFromServer(doc(db, 'test', 'connection')).catch(() => {});
 }
 
 export const isOrderPaid = (order: Partial<Order> | undefined | null): boolean => {
@@ -56,6 +102,31 @@ export const isOrderPaid = (order: Partial<Order> | undefined | null): boolean =
 };
 
 const LOCAL_ORDERS_KEY = 'nickel_local_orders_v1';
+const LOCAL_USER_BENEFITS_PREFIX = 'nickel_user_benefits_v1_';
+
+interface LocalUserBenefits {
+  cashbackAvailable: boolean;
+  cashbackPercent: number;
+  cashbackSourceOrderTotal?: number;
+  cashbackEarnedCount?: number;
+  cashbackRedeemedCount?: number;
+  firstPurchaseUsed: boolean;
+  updatedAtMs: number;
+}
+
+const getLocalUserBenefits = (userId: string): LocalUserBenefits | null => {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_USER_BENEFITS_PREFIX}${userId}`);
+    if (raw) return JSON.parse(raw) as LocalUserBenefits;
+  } catch {}
+  return null;
+};
+
+const saveLocalUserBenefits = (userId: string, benefits: LocalUserBenefits) => {
+  try {
+    localStorage.setItem(`${LOCAL_USER_BENEFITS_PREFIX}${userId}`, JSON.stringify(benefits));
+  } catch {}
+};
 
 const getLocalCachedOrders = (): Order[] => {
   try {
@@ -95,21 +166,135 @@ export const createUserProfile = async (user: FirebaseUser) => {
         email: user.email || "",
         avatarUrl: user.photoURL || "",
         xp: 0,
+        cashbackAvailable: false,
+        cashbackPercent: 0,
+        cashbackEarnedCount: 0,
+        cashbackRedeemedCount: 0,
+        firstPurchaseUsed: false,
         createdAt: serverTimestamp()
       });
+    } else {
+      const existing = snap.data();
+      const patch: Record<string, any> = {};
+      if (user.displayName && existing.name !== user.displayName) patch.name = user.displayName;
+      if (user.email && existing.email !== user.email) patch.email = user.email;
+      if (user.photoURL && existing.avatarUrl !== user.photoURL) patch.avatarUrl = user.photoURL;
+      if (Object.keys(patch).length > 0) {
+        await updateDoc(userRef, patch).catch(() => {});
+      }
     }
-  } catch (_) {}
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+  }
 };
 
 export const getUserProfile = async (userId: string): Promise<UserProfile | null> => {
+  const local = getLocalUserBenefits(userId);
   try {
     const userRef = doc(db, "users", userId);
     const snap = await getDoc(userRef);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      const data = snap.data() as UserProfile;
+      // Sync local cache with authoritative Firestore values when present
+      const resolved: UserProfile = {
+        ...data,
+        cashbackAvailable: data.cashbackAvailable !== undefined ? Boolean(data.cashbackAvailable) : Boolean(local?.cashbackAvailable),
+        cashbackPercent: data.cashbackPercent !== undefined ? Number(data.cashbackPercent) : (local?.cashbackPercent || 0),
+        cashbackSourceOrderTotal: data.cashbackSourceOrderTotal ?? local?.cashbackSourceOrderTotal,
+        cashbackEarnedCount: data.cashbackEarnedCount ?? local?.cashbackEarnedCount ?? 0,
+        cashbackRedeemedCount: data.cashbackRedeemedCount ?? local?.cashbackRedeemedCount ?? 0,
+        firstPurchaseUsed: data.firstPurchaseUsed !== undefined ? Boolean(data.firstPurchaseUsed) : Boolean(local?.firstPurchaseUsed)
+      };
+      return resolved;
     }
-  } catch (_) {}
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${userId}`);
+  }
+  if (local) {
+    return {
+      name: auth.currentUser?.displayName || 'Cliente Nickel',
+      email: auth.currentUser?.email || '',
+      avatarUrl: auth.currentUser?.photoURL || '',
+      xp: 0,
+      createdAt: null,
+      cashbackAvailable: local.cashbackAvailable,
+      cashbackPercent: local.cashbackPercent,
+      cashbackSourceOrderTotal: local.cashbackSourceOrderTotal,
+      cashbackEarnedCount: local.cashbackEarnedCount || 0,
+      cashbackRedeemedCount: local.cashbackRedeemedCount || 0,
+      firstPurchaseUsed: local.firstPurchaseUsed
+    };
+  }
   return null;
+};
+
+export const updateUserCashbackAndFirstPurchase = async (
+  userId: string,
+  params: {
+    earnedCashback: boolean;
+    consumedCashback: boolean;
+    orderTotal: number;
+    usedFirstPurchaseDiscount?: boolean;
+  }
+): Promise<UserProfile | null> => {
+  if (!userId || userId === 'guest') return null;
+
+  const currentProfile = await getUserProfile(userId);
+  const currentAvailable = Boolean(currentProfile?.cashbackAvailable);
+  const nextAvailable = params.earnedCashback
+    ? true
+    : params.consumedCashback
+      ? false
+      : currentAvailable;
+
+  const nextEarnedCount = (currentProfile?.cashbackEarnedCount || 0) + (params.earnedCashback ? 1 : 0);
+  const nextRedeemedCount = (currentProfile?.cashbackRedeemedCount || 0) + (params.consumedCashback ? 1 : 0);
+  const nextFirstPurchaseUsed = Boolean(currentProfile?.firstPurchaseUsed || params.usedFirstPurchaseDiscount || true);
+
+  const localBenefits: LocalUserBenefits = {
+    cashbackAvailable: nextAvailable,
+    cashbackPercent: nextAvailable ? 10 : 0,
+    cashbackSourceOrderTotal: params.earnedCashback ? params.orderTotal : currentProfile?.cashbackSourceOrderTotal,
+    cashbackEarnedCount: nextEarnedCount,
+    cashbackRedeemedCount: nextRedeemedCount,
+    firstPurchaseUsed: nextFirstPurchaseUsed,
+    updatedAtMs: Date.now()
+  };
+  saveLocalUserBenefits(userId, localBenefits);
+
+  const firestorePatch: Record<string, any> = {
+    cashbackAvailable: nextAvailable,
+    cashbackPercent: nextAvailable ? 10 : 0,
+    cashbackEarnedCount: nextEarnedCount,
+    cashbackRedeemedCount: nextRedeemedCount,
+    firstPurchaseUsed: nextFirstPurchaseUsed,
+  };
+  if (params.earnedCashback) {
+    firestorePatch.cashbackUnlockedAt = serverTimestamp();
+    firestorePatch.cashbackSourceOrderTotal = params.orderTotal;
+  }
+
+  try {
+    const userRef = doc(db, "users", userId);
+    await setDoc(userRef, {
+      name: auth.currentUser?.displayName || currentProfile?.name || "Cliente Nickel",
+      email: auth.currentUser?.email || currentProfile?.email || "",
+      avatarUrl: auth.currentUser?.photoURL || currentProfile?.avatarUrl || "",
+      xp: currentProfile?.xp ?? 0,
+      ...firestorePatch
+    }, { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+  }
+
+  return {
+    name: auth.currentUser?.displayName || currentProfile?.name || "Cliente Nickel",
+    email: auth.currentUser?.email || currentProfile?.email || "",
+    avatarUrl: auth.currentUser?.photoURL || currentProfile?.avatarUrl || "",
+    xp: currentProfile?.xp ?? 0,
+    createdAt: currentProfile?.createdAt || null,
+    ...localBenefits
+  };
 };
 
 export const addXpToUser = async (userId: string, xpToAdd: number) => {
