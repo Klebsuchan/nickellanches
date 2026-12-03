@@ -6,6 +6,7 @@ import RenderWithNickel from './RenderWithNickel';
 import { getStoreStatus } from '../lib/storeHours';
 import { User as FirebaseUser } from 'firebase/auth';
 import { UserProfile } from '../lib/db';
+import { hasComboInCart } from '../lib/cashback';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -35,10 +36,13 @@ export default function CartDrawer({
   user, userProfile, hasPreviousOrders = false, onLogin,
   cashbackChoice = 'none', setCashbackChoice
 }: CartDrawerProps) {
+  const cartHasCombo = hasComboInCart(cart);
   const hasCashbackAvailable = Boolean(user && userProfile?.cashbackAvailable);
+  const canApplyCashback = hasCashbackAvailable && !cartHasCombo;
+  const activeCashbackChoice = canApplyCashback ? cashbackChoice : 'none';
   const isFirstPurchaseEligible = Boolean(user && !userProfile?.firstPurchaseUsed && !hasPreviousOrders);
-  const cashbackPreviewDiscount = cashbackChoice === 'discount_10' ? totalCartBase * 0.10 : 0;
-  const displayedTotal = Math.max(0, cashbackChoice === 'discount_10' ? totalCartBase - cashbackPreviewDiscount : totalCart);
+  const cashbackPreviewDiscount = activeCashbackChoice === 'discount_10' ? totalCartBase * 0.10 : 0;
+  const displayedTotal = Math.max(0, activeCashbackChoice === 'discount_10' ? totalCartBase - cashbackPreviewDiscount : totalCart);
   const remainingForCashback = Math.max(0, 100 - displayedTotal);
 
   return (
@@ -118,7 +122,18 @@ export default function CartDrawer({
             {cart.length > 0 && (
               <div className="p-5 bg-white border-t-4 border-black max-h-[62vh] overflow-y-auto">
                 {/* ABA / PAINEL DE CASHBACK NICKEL */}
-                {hasCashbackAvailable ? (
+                {cartHasCombo ? (
+                  <div className="mb-3.5 p-3 rounded-2xl bg-amber-50 border-2 border-amber-300 text-xs space-y-1">
+                    <div className="flex items-center gap-1.5 font-black text-amber-900 uppercase text-[11px]">
+                      <AlertCircle size={14} className="shrink-0 text-amber-600" />
+                      <span>Cashback não contabilizado (Pedido com Combo)</span>
+                    </div>
+                    <p className="text-[11px] font-medium text-amber-900/90 leading-snug">
+                      O Cashback de 10% vale <strong>apenas para lanches soltos</strong> — se houver um combo no pedido, não contabiliza nem aplica cashback.
+                      {hasCashbackAvailable && ' Seu cashback disponível continuará salvo para a próxima compra sem combos!'}
+                    </p>
+                  </div>
+                ) : hasCashbackAvailable ? (
                   <div className="mb-3.5 p-3.5 rounded-2xl bg-gradient-to-br from-purple-50 via-white to-amber-50 border-2 border-[#4E2A84] shadow-xs space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase text-[#4E2A84]">
@@ -129,14 +144,14 @@ export default function CartDrawer({
                       </span>
                     </div>
                     <p className="text-[11px] font-semibold text-stone-600 leading-snug">
-                      Escolha <strong>apenas um</strong> benefício para esta compra (ou selecione no checkout):
+                      Escolha <strong>apenas um</strong> benefício para esta compra (válido apenas sem combos):
                     </p>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => setCashbackChoice?.(cashbackChoice === 'discount_10' ? 'none' : 'discount_10')}
+                        onClick={() => setCashbackChoice?.(activeCashbackChoice === 'discount_10' ? 'none' : 'discount_10')}
                         className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                          cashbackChoice === 'discount_10'
+                          activeCashbackChoice === 'discount_10'
                             ? 'bg-[#4E2A84] text-white border-[#4E2A84] shadow-sm'
                             : 'bg-white text-stone-800 border-stone-200 hover:border-[#4E2A84]'
                         }`}
@@ -144,15 +159,15 @@ export default function CartDrawer({
                         <div className="flex items-center gap-1 text-[11px] font-black uppercase">
                           <Percent size={12} /> 10% Geral
                         </div>
-                        <div className={`text-[10px] mt-0.5 font-medium ${cashbackChoice === 'discount_10' ? 'text-purple-100' : 'text-stone-500'}`}>
+                        <div className={`text-[10px] mt-0.5 font-medium ${activeCashbackChoice === 'discount_10' ? 'text-purple-100' : 'text-stone-500'}`}>
                           Desconta lanche + frete
                         </div>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCashbackChoice?.(cashbackChoice === 'free_shipping' ? 'none' : 'free_shipping')}
+                        onClick={() => setCashbackChoice?.(activeCashbackChoice === 'free_shipping' ? 'none' : 'free_shipping')}
                         className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                          cashbackChoice === 'free_shipping'
+                          activeCashbackChoice === 'free_shipping'
                             ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                             : 'bg-white text-stone-800 border-stone-200 hover:border-emerald-500'
                         }`}
@@ -160,7 +175,7 @@ export default function CartDrawer({
                         <div className="flex items-center gap-1 text-[11px] font-black uppercase">
                           <Truck size={12} /> Frete Grátis
                         </div>
-                        <div className={`text-[10px] mt-0.5 font-medium ${cashbackChoice === 'free_shipping' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                        <div className={`text-[10px] mt-0.5 font-medium ${activeCashbackChoice === 'free_shipping' ? 'text-emerald-100' : 'text-stone-500'}`}>
                           Não cobra frete de você
                         </div>
                       </button>
@@ -169,7 +184,7 @@ export default function CartDrawer({
                 ) : user ? (
                   <div className="mb-3.5 p-3 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs space-y-1.5">
                     <div className="flex items-center justify-between font-black text-[#4E2A84] uppercase text-[11px]">
-                      <span>💰 Cashback 10% (Pedidos R$ 100+)</span>
+                      <span>💰 Cashback 10% (Lanches Soltos R$ 100+)</span>
                       <span>{Math.min(100, Math.round((displayedTotal / 100) * 100))}%</span>
                     </div>
                     <div className="w-full h-2 bg-purple-200/70 rounded-full overflow-hidden">
@@ -181,11 +196,11 @@ export default function CartDrawer({
                     {remainingForCashback === 0 ? (
                       <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
                         <CheckCircle2 size={13} className="shrink-0" />
-                        Pedido de R$ 100+! Você ganha 10% de Cashback (ou Frete Grátis) para a próxima compra!
+                        Pedido de R$ 100+ sem combos! Você ganha 10% de Cashback (ou Frete Grátis) para a próxima compra!
                       </p>
                     ) : (
                       <p className="text-[11px] font-medium text-stone-600">
-                        Faltam <strong className="text-[#4E2A84]">R$ {remainingForCashback.toFixed(2).replace('.', ',')}</strong> para ganhar <strong>10% de Cashback</strong> na próxima compra!
+                        Faltam <strong className="text-[#4E2A84]">R$ {remainingForCashback.toFixed(2).replace('.', ',')}</strong> em lanches soltos (sem combos) para ganhar <strong>10% de Cashback</strong> na próxima compra!
                       </p>
                     )}
                   </div>
@@ -193,10 +208,10 @@ export default function CartDrawer({
                   <div className="mb-3.5 p-3 rounded-2xl bg-purple-50/80 border border-purple-200 flex items-center justify-between gap-2.5">
                     <div className="min-w-0">
                       <span className="font-black text-[11px] text-[#4E2A84] uppercase block">
-                        💰 Cashback 10% em compras de R$ 100+
+                        💰 Cashback 10% em compras R$ 100+ (sem combos)
                       </span>
                       <span className="text-[10px] text-stone-600 font-medium block leading-snug">
-                        Entre com o Google para salvar e usar seu cashback ou cupom de 1ª compra!
+                        Entre com o Google para salvar e usar seu cashback (apenas lanches soltos) ou cupom de 1ª compra!
                       </span>
                     </div>
                     {onLogin && (
@@ -238,7 +253,7 @@ export default function CartDrawer({
                         <LogIn size={12} /> Entrar
                       </button>
                     ) : (
-                      appliedDiscount === null && cashbackChoice === 'none' && (
+                      appliedDiscount === null && activeCashbackChoice === 'none' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -260,7 +275,7 @@ export default function CartDrawer({
                     placeholder="Cupom de Desconto" 
                     value={discountCode}
                     onChange={(e) => setDiscountCode(e.target.value)}
-                    disabled={appliedDiscount !== null || cashbackChoice !== 'none'}
+                    disabled={appliedDiscount !== null || activeCashbackChoice !== 'none'}
                     className="flex-1 border-2 border-black rounded-lg px-4 font-bold uppercase placeholder:normal-case outline-none focus:ring-4 focus:ring-yellow-400/50 disabled:bg-stone-100 disabled:text-stone-500"
                   />
                   {appliedDiscount !== null ? (
@@ -273,7 +288,7 @@ export default function CartDrawer({
                   ) : (
                     <button 
                       onClick={() => onApplyDiscount()}
-                      disabled={cashbackChoice !== 'none'}
+                      disabled={activeCashbackChoice !== 'none'}
                       className="px-6 py-2 bg-black text-yellow-400 font-bold uppercase rounded-lg hover:bg-stone-800 transition-colors disabled:opacity-40"
                     >
                       Aplicar
@@ -286,7 +301,7 @@ export default function CartDrawer({
                     <span>Subtotal</span>
                     <span>R$ {totalCartBase.toFixed(2).replace('.', ',')}</span>
                   </div>
-                  {cashbackChoice === 'discount_10' ? (
+                  {activeCashbackChoice === 'discount_10' ? (
                     <div className="flex justify-between text-[#4E2A84]">
                       <span>Cashback 10% (Lanches + Frete)</span>
                       <span>- R$ {cashbackPreviewDiscount.toFixed(2).replace('.', ',')}</span>
@@ -301,10 +316,10 @@ export default function CartDrawer({
                   )}
                   <div className="flex justify-between text-stone-500 font-bold uppercase text-xs pt-2">
                     <span>Frete</span>
-                    <span className={`text-right ${cashbackChoice === 'free_shipping' ? 'text-emerald-600 font-black' : ''}`}>
-                      {cashbackChoice === 'free_shipping'
+                    <span className={`text-right ${activeCashbackChoice === 'free_shipping' ? 'text-emerald-600 font-black' : ''}`}>
+                      {activeCashbackChoice === 'free_shipping'
                         ? 'FRETE GRÁTIS CASHBACK'
-                        : cashbackChoice === 'discount_10'
+                        : activeCashbackChoice === 'discount_10'
                           ? 'Calculado no Checkout (-10%)'
                           : 'Calculado no Checkout'}
                     </span>

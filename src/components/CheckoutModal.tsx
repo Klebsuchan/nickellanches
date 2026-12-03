@@ -37,6 +37,7 @@ import { playSound } from '../lib/audio';
 import { determineRegionFromAddress, searchPassoFundoAddresses, AddressSuggestion } from '../lib/passoFundoAddresses';
 import { isStoreClosedMonday, getStoreStatus, STORE_CLOSED_MESSAGE, STORE_CLOSED_DESCRIPTION } from '../lib/storeHours';
 import { createCheckoutSessionResilient, retrieveCheckoutSessionResilient } from '../lib/stripeClientFallback';
+import { hasComboInCart } from '../lib/cashback';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -298,9 +299,10 @@ export default function CheckoutModal({
     return cart.length > 0 && cart.some(item => (item as any).freeShipping === true);
   }, [cart]);
 
+  const cartHasCombo = useMemo(() => hasComboInCart(cart), [cart]);
   const baseDeliveryFee = isFreeShippingCart ? 0 : ((address.trim() || neighborhood.trim()) ? detectedRegion.fee : 15);
   const hasCashbackAvailable = Boolean(user && userProfile?.cashbackAvailable);
-  const effectiveCashbackChoice: 'none' | 'discount_10' | 'free_shipping' = hasCashbackAvailable ? cashbackChoice : 'none';
+  const effectiveCashbackChoice: 'none' | 'discount_10' | 'free_shipping' = (hasCashbackAvailable && !cartHasCombo) ? cashbackChoice : 'none';
   const isCashbackDiscount10 = effectiveCashbackChoice === 'discount_10';
   const isCashbackFreeShipping = effectiveCashbackChoice === 'free_shipping';
 
@@ -964,7 +966,20 @@ export default function CheckoutModal({
                 </div>
 
                 {/* CASHBACK NICKEL OU LOGIN GOOGLE */}
-                {hasCashbackAvailable ? (
+                {cartHasCombo ? (
+                  <div className="bg-amber-50 border-2 border-amber-300 p-4 rounded-2xl flex items-start gap-2.5 text-xs text-amber-950">
+                    <AlertCircle size={18} className="shrink-0 text-amber-600 mt-0.5" />
+                    <div>
+                      <span className="font-black uppercase block">
+                        Cashback não contabilizado neste pedido (contém Combo)
+                      </span>
+                      <p className="font-medium text-amber-900/90 mt-0.5 leading-snug">
+                        O Cashback de 10% se aplica <strong>apenas a lanches soltos</strong> — quando há um combo no pedido, não contabiliza nem aplica cashback.
+                        {hasCashbackAvailable && ' Seu benefício de cashback continua salvo para o próximo pedido sem combos!'}
+                      </p>
+                    </div>
+                  </div>
+                ) : hasCashbackAvailable ? (
                   <div className="bg-gradient-to-br from-purple-50 via-white to-amber-50 p-5 rounded-2xl border-2 border-[#4E2A84] shadow-sm space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -972,7 +987,7 @@ export default function CheckoutModal({
                           <Sparkles size={16} className="text-[#F28B20]" /> Você tem 10% de Cashback!
                         </h3>
                         <p className="text-xs text-stone-600 font-medium mt-0.5">
-                          Escolha <strong>apenas um</strong> benefício para usar neste pedido:
+                          Escolha <strong>apenas um</strong> benefício para usar neste pedido (lanches soltos):
                         </p>
                       </div>
                       <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full shrink-0">
@@ -1046,10 +1061,10 @@ export default function CheckoutModal({
                   <div className="bg-purple-50 border-2 border-purple-200 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <span className="font-black text-xs uppercase text-[#4E2A84] block">
-                        💰 Quer ganhar 10% de Cashback (compras R$ 100+) ou 10% OFF na 1ª Compra?
+                        💰 Quer ganhar 10% de Cashback (compras R$ 100+ sem combos) ou 10% OFF na 1ª Compra?
                       </span>
                       <p className="text-[11px] text-stone-600 font-medium mt-0.5">
-                        Faça login com o Google agora para salvar seus benefícios e liberar seu cashback na próxima compra!
+                        Faça login com o Google agora para salvar seus benefícios e liberar seu cashback na próxima compra de lanches soltos!
                       </p>
                     </div>
                     {onLogin && (
@@ -1071,8 +1086,8 @@ export default function CheckoutModal({
                     <Sparkles size={16} className="shrink-0 text-[#F28B20]" />
                     <span className="font-semibold">
                       {currentFinalTotal >= 100
-                        ? 'Pedido de R$ 100,00+ logado no Google! Você vai desbloquear 10% de Cashback (ou Frete Grátis) para sua próxima compra!'
-                        : `Faltam R$ ${Math.max(0, 100 - currentFinalTotal).toFixed(2).replace('.', ',')} neste pedido para liberar 10% de Cashback na próxima compra!`}
+                        ? 'Pedido de R$ 100,00+ sem combos logado no Google! Você vai desbloquear 10% de Cashback (ou Frete Grátis) para sua próxima compra!'
+                        : `Faltam R$ ${Math.max(0, 100 - currentFinalTotal).toFixed(2).replace('.', ',')} neste pedido (apenas lanches soltos, sem combos) para liberar 10% de Cashback na próxima compra!`}
                     </span>
                   </div>
                 )}

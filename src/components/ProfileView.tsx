@@ -146,8 +146,8 @@ export default function ProfileView({ onClose, orderHistory = [], user, userProf
               </h3>
               <p className="text-xs text-stone-600 font-medium leading-relaxed max-w-xl">
                 {user && userProfile?.cashbackAvailable
-                  ? 'Na sua próxima compra você escolhe entre 10% de desconto geral (nos lanches + frete) OU Frete Grátis Cashback!'
-                  : 'Faça login com o Google e finalize um pedido a partir de R$ 100,00. Na compra seguinte você escolhe entre 10% de desconto geral (lanches + frete) ou Frete Grátis!'}
+                  ? 'Na sua próxima compra de lanches soltos (sem combos), você escolhe entre 10% de desconto geral (nos lanches + frete) OU Frete Grátis Cashback!'
+                  : 'Faça login com o Google e finalize um pedido a partir de R$ 100,00 sem combos (apenas lanches soltos). Na compra seguinte você escolhe entre 10% OFF geral ou Frete Grátis!'}
               </p>
               {user && (
                 <div className="flex flex-wrap gap-3 pt-1 text-[11px] font-bold text-stone-700">

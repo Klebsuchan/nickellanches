@@ -34,6 +34,7 @@ import { subscribeToOrder, getLatestOrders, subscribeToProducts, sortMenuItemsFo
 import { renderFullOrderToImage } from './lib/receiptCanvas';
 import { playSound } from './lib/audio';
 import { retrieveCheckoutSessionResilient } from './lib/stripeClientFallback';
+import { hasComboInCart } from './lib/cashback';
 
 let hasRecordedPageOpen = false;
 
@@ -493,7 +494,19 @@ export default function App() {
     }
   };
 
+  const cartHasCombo = hasComboInCart(cart);
+
   const handleSelectCashbackChoice = (choice: 'none' | 'discount_10' | 'free_shipping') => {
+    if (choice !== 'none' && hasComboInCart(cart)) {
+      playSound('error');
+      addToast({
+        title: 'Cashback não se aplica a Combos',
+        message: 'O cashback de 10% vale apenas para lanches soltos. Remova o combo do pedido para usar seu cashback!',
+        type: 'warning'
+      });
+      setCashbackChoice('none');
+      return;
+    }
     setCashbackChoice(choice);
     if (choice !== 'none' && appliedDiscount !== null) {
       setAppliedDiscount(null);
@@ -548,10 +561,10 @@ export default function App() {
   }, [user, userProfile?.firstPurchaseUsed, orderHistory.length, discountCode]);
 
   useEffect(() => {
-    if (!user || !userProfile?.cashbackAvailable) {
+    if (!user || !userProfile?.cashbackAvailable || cartHasCombo) {
       setCashbackChoice('none');
     }
-  }, [user, userProfile?.cashbackAvailable]);
+  }, [user, userProfile?.cashbackAvailable, cartHasCombo]);
 
   const handleReorder = (order: Order) => {
     const newCartItems: CartItem[] = order.items.map(item => ({
@@ -701,8 +714,11 @@ export default function App() {
     const timeNow = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const authCode = details.receiptAuthCode || `AUT-NKL-${Date.now().toString(36).substring(2, 8).toUpperCase()}`;
 
-    const isFreeShippingCashback = Boolean(details.freeShippingCashback || details.cashbackMode === 'free_shipping');
-    const isDiscount10Cashback = details.cashbackMode === 'discount_10';
+    const orderHasCombo = hasComboInCart(activeCart);
+    const isFreeShippingCashback = !orderHasCombo && Boolean(details.freeShippingCashback || details.cashbackMode === 'free_shipping');
+    const isDiscount10Cashback = !orderHasCombo && details.cashbackMode === 'discount_10';
+    const effectiveCashbackMode: 'none' | 'discount_10' | 'free_shipping' = orderHasCombo ? 'none' : (details.cashbackMode || 'none');
+    const effectiveCashbackDiscountAmount = orderHasCombo ? 0 : (Number(details.cashbackDiscountAmount) || 0);
     const originalDeliveryFee = Number(details.originalDeliveryFee ?? details.deliveryFee ?? 0);
     const chargedDeliveryFee = isFreeShippingCashback ? 0 : (Number(details.deliveryFee) || 0);
 
@@ -790,8 +806,8 @@ export default function App() {
     // 2. Save order and receipt to Firebase
     let orderId = Math.random().toString(36).substring(2, 9).toUpperCase();
     const effectiveUid = user?.uid || details.userId || auth.currentUser?.uid || 'guest';
-    const earnedCashbackNow = effectiveUid !== 'guest' && Math.round(finalTotal * 100) >= 10000;
-    const consumedCashbackNow = effectiveUid !== 'guest' && (isFreeShippingCashback || isDiscount10Cashback);
+    const earnedCashbackNow = effectiveUid !== 'guest' && !orderHasCombo && Math.round(finalTotal * 100) >= 10000;
+    const consumedCashbackNow = effectiveUid !== 'guest' && !orderHasCombo && (isFreeShippingCashback || isDiscount10Cashback);
     const usedFirstPurchaseNow = ['PRIMEIRA10', 'PRIMEIRACOMPRA', 'PRIMEIRAVIAGEM'].includes(discountCode.trim().toUpperCase());
 
     try {
@@ -821,9 +837,9 @@ export default function App() {
         whatsapp: details.whatsapp,
         deliveryFee: chargedDeliveryFee,
         originalDeliveryFee: originalDeliveryFee,
-        cashbackMode: details.cashbackMode || 'none',
+        cashbackMode: effectiveCashbackMode,
         freeShippingCashback: isFreeShippingCashback,
-        cashbackDiscountAmount: Number(details.cashbackDiscountAmount) || 0,
+        cashbackDiscountAmount: effectiveCashbackDiscountAmount,
         couponCode: discountCode || '',
         changeFor: details.changeFor || '',
         region: details.region || '',
@@ -903,9 +919,9 @@ export default function App() {
       whatsappMessage: msg,
       deliveryFee: chargedDeliveryFee,
       originalDeliveryFee,
-      cashbackMode: details.cashbackMode || 'none',
+      cashbackMode: effectiveCashbackMode,
       freeShippingCashback: isFreeShippingCashback,
-      cashbackDiscountAmount: Number(details.cashbackDiscountAmount) || 0
+      cashbackDiscountAmount: effectiveCashbackDiscountAmount
     };
     
     prevPaidRef.current = isPaidFinal;
@@ -1178,28 +1194,50 @@ export default function App() {
         <div id="cardapio" className="max-w-7xl mx-auto px-3.5 md:px-8 xl:px-0 pt-4 pb-24 md:py-10">
           {/* Aba de Cashback Nickel */}
           <div className={`mb-4 md:mb-6 rounded-2xl md:rounded-3xl p-3.5 sm:p-5 border-2 shadow-xs transition-all ${
-            user && userProfile?.cashbackAvailable
-              ? 'bg-gradient-to-r from-[#4E2A84] via-purple-800 to-[#F28B20] text-white border-[#F28B20]'
-              : 'bg-gradient-to-r from-purple-50 via-white to-orange-50 text-stone-900 border-purple-200'
+            cartHasCombo
+              ? 'bg-amber-50 text-amber-950 border-amber-300'
+              : user && userProfile?.cashbackAvailable
+                ? 'bg-gradient-to-r from-[#4E2A84] via-purple-800 to-[#F28B20] text-white border-[#F28B20]'
+                : 'bg-gradient-to-r from-purple-50 via-white to-orange-50 text-stone-900 border-purple-200'
           }`}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start sm:items-center gap-3">
                 <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0 font-black text-lg ${
-                  user && userProfile?.cashbackAvailable
-                    ? 'bg-yellow-400 text-black'
-                    : 'bg-[#4E2A84] text-yellow-300'
+                  cartHasCombo
+                    ? 'bg-amber-400 text-black'
+                    : user && userProfile?.cashbackAvailable
+                      ? 'bg-yellow-400 text-black'
+                      : 'bg-[#4E2A84] text-yellow-300'
                 }`}>
-                  {user && userProfile?.cashbackAvailable ? <Sparkles size={22} /> : <Percent size={22} />}
+                  {user && userProfile?.cashbackAvailable && !cartHasCombo ? <Sparkles size={22} /> : <Percent size={22} />}
                 </div>
                 <div>
-                  {user && userProfile?.cashbackAvailable ? (
+                  {cartHasCombo ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400 text-black">
+                          Aviso de Cashback
+                        </span>
+                        <span className="text-[11px] font-bold text-amber-800">
+                          Combo detectado na sacola
+                        </span>
+                      </div>
+                      <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-amber-950 mt-0.5">
+                        Pedidos com Combo não contabilizam Cashback
+                      </h3>
+                      <p className="text-[11px] sm:text-xs font-semibold text-amber-900/90 mt-0.5">
+                        O Cashback de 10% se aplica <strong>apenas a lanches soltos</strong> (sem combos no pedido).
+                        {user && userProfile?.cashbackAvailable ? ' Seu cashback disponível continua salvo para a próxima compra sem combos!' : ''}
+                      </p>
+                    </>
+                  ) : user && userProfile?.cashbackAvailable ? (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-yellow-400 text-black">
                           Cashback Desbloqueado
                         </span>
                         <span className="text-[11px] font-bold text-orange-100">
-                          Escolha na sacola ou checkout
+                          Apenas lanches soltos (sem combos)
                         </span>
                       </div>
                       <h3 className="text-sm sm:text-lg font-black uppercase tracking-tight mt-0.5">
@@ -1221,13 +1259,13 @@ export default function App() {
                       </div>
                       <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-stone-900 mt-0.5">
                         {totalCartBase >= 100
-                          ? '✅ Este pedido já garante 10% de Cashback na próxima compra!'
-                          : `Pedidos a partir de R$ 100,00 liberam 10% de Cashback na próxima compra!`}
+                          ? '✅ Este pedido de lanches soltos já garante 10% de Cashback na próxima compra!'
+                          : `Pedidos de R$ 100+ em lanches soltos liberam 10% de Cashback!`}
                       </h3>
                       <p className="text-[11px] sm:text-xs font-semibold text-stone-600 mt-0.5">
                         {totalCartBase >= 100
-                          ? 'Ao finalizar seu pedido de R$ 100+, seu próximo pedido terá 10% OFF geral ou Frete Grátis.'
-                          : `Faltam R$ ${(100 - totalCartBase).toFixed(2).replace('.', ',')} nos itens da sacola para liberar 10% de Cashback para a próxima compra.`}
+                          ? 'Ao finalizar seu pedido sem combos de R$ 100+, seu próximo pedido terá 10% OFF geral ou Frete Grátis.'
+                          : `Faltam R$ ${(100 - totalCartBase).toFixed(2).replace('.', ',')} na sacola (válido apenas para lanches soltos — não se aplica a combos).`}
                       </p>
                     </>
                   ) : (
@@ -1237,14 +1275,14 @@ export default function App() {
                           Cashback 10% + 1ª Compra
                         </span>
                         <span className="text-[11px] font-bold text-[#F28B20]">
-                          Exclusivo com Login Google
+                          Login Google • Apenas lanches soltos
                         </span>
                       </div>
                       <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-stone-900 mt-0.5">
                         Temos Cashback na Nickel Lanches!
                       </h3>
                       <p className="text-[11px] sm:text-xs font-semibold text-stone-600 mt-0.5">
-                        Entre com o Google: pedidos de <strong>R$ 100+</strong> liberam <strong>10% de Cashback</strong> na próxima compra (10% OFF geral ou Frete Grátis), e a <strong>1ª compra (PRIMEIRA10)</strong> também exige Google!
+                        Entre com o Google: pedidos de <strong>R$ 100+ em lanches soltos (sem combos)</strong> liberam <strong>10% de Cashback</strong> na próxima compra (10% OFF geral ou Frete Grátis), e a <strong>1ª compra (PRIMEIRA10)</strong> também exige Google!
                       </p>
                     </>
                   )}
@@ -1252,7 +1290,7 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {user && userProfile?.cashbackAvailable ? (
+                {user && userProfile?.cashbackAvailable && !cartHasCombo ? (
                   <button
                     type="button"
                     onClick={() => openCart()}
@@ -1273,7 +1311,7 @@ export default function App() {
                   type="button"
                   onClick={() => setActiveModal('cashback')}
                   className={`px-3 py-2 rounded-xl font-black text-xs uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
-                    user && userProfile?.cashbackAvailable
+                    user && userProfile?.cashbackAvailable && !cartHasCombo
                       ? 'bg-white/15 hover:bg-white/25 text-white border border-white/30'
                       : 'bg-white hover:bg-stone-100 text-stone-800 border border-stone-300'
                   }`}
@@ -1660,7 +1698,7 @@ export default function App() {
                 </div>
 
                 <p className="text-[11px] text-purple-100 font-medium leading-snug mb-2.5">
-                  Entre com o <strong className="text-yellow-300">Google</strong>: pedidos de <strong className="text-white">R$ 100+</strong> liberam <strong className="text-yellow-300">10% de Cashback</strong> na próxima compra (10% OFF geral ou Frete Grátis). <strong className="text-orange-200">1ª Compra (PRIMEIRA10)</strong> também exige Google.
+                  Entre com o <strong className="text-yellow-300">Google</strong>: pedidos de <strong className="text-white">R$ 100+</strong> (apenas lanches soltos, <strong className="text-amber-300">sem combos</strong>) liberam <strong className="text-yellow-300">10% de Cashback</strong> na próxima compra. <strong className="text-orange-200">1ª Compra (PRIMEIRA10)</strong> também exige Google.
                 </p>
 
                 <div className="flex items-center gap-1.5">
@@ -1950,6 +1988,13 @@ export default function App() {
                           Zera o valor do frete na sua conta final — o frete sai apenas na comanda como <strong>FRETE GRÁTIS CASHBACK</strong>, sem custo para você.
                         </p>
                       </div>
+                    </div>
+
+                    <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-xs text-amber-950 space-y-1">
+                      <p className="font-black text-amber-900 uppercase">⚠️ Regra Importante: Não se aplica a Combos</p>
+                      <p className="font-medium">
+                        O Cashback de 10% vale <strong>apenas para lanches soltos</strong>. Se houver qualquer <strong>combo</strong> no meio do pedido, o pedido <strong>não contabiliza nem aplica cashback</strong>.
+                      </p>
                     </div>
 
                     <div className="bg-orange-50 border border-orange-200 rounded-2xl p-4 text-xs text-stone-700 space-y-1">
