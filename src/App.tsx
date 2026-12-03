@@ -12,6 +12,7 @@ import { MENU_ITEMS, DISCOUNT_CODES } from './data';
 import { CartItem, Product, OrderInfo } from './types';
 import AutoMarquee from './components/AutoMarquee';
 import InstagramFeed from './components/InstagramFeed';
+import PassoFundoSeoSection from './components/PassoFundoSeoSection';
 import Footer from './components/Footer';
 import DogGame from './components/DogGame';
 import AdminPanel from './components/AdminPanel';
@@ -79,10 +80,32 @@ export default function App() {
     );
   }
 
+  const initialSeoRoute = (() => {
+    const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
+    const searchParams = new URLSearchParams(window.location.search);
+    const buscaParam = (searchParams.get('busca') || '').trim();
+    if (buscaParam) {
+      return { view: 'store' as const, category: 'Todos' as const, search: buscaParam, skipIntro: true };
+    }
+    if (normalizedPath === '/xis-passo-fundo') {
+      return { view: 'store' as const, category: 'Xis' as const, search: '', skipIntro: true };
+    }
+    if (normalizedPath === '/cachorro-quente-passo-fundo') {
+      return { view: 'store' as const, category: 'Cachorro Quente' as const, search: '', skipIntro: true };
+    }
+    if (normalizedPath === '/cardapio' || normalizedPath === '/delivery-passo-fundo') {
+      return { view: 'store' as const, category: 'Todos' as const, search: '', skipIntro: true };
+    }
+    if (normalizedPath === '/quem-somos') {
+      return { view: 'about' as const, category: 'Todos' as const, search: '', skipIntro: true };
+    }
+    return { view: 'menu' as const, category: 'Todos' as const, search: '', skipIntro: false };
+  })();
+
   const [activeTab, setActiveTab] = useState<'cardapio' | 'historia' | 'cozinha' | 'comunidade'>('cardapio');
-  const [selectedCategory, setSelectedCategory] = useState<'Todos' | 'Xis' | 'Cachorro Quente' | 'Combos' | 'Porções' | 'Bebidas'>('Todos');
-  const [menuSearchQuery, setMenuSearchQuery] = useState('');
-  const [view, setView] = useState<'menu' | 'store' | 'game' | 'admin' | 'about' | 'profile'>('menu');
+  const [selectedCategory, setSelectedCategory] = useState<'Todos' | 'Xis' | 'Cachorro Quente' | 'Combos' | 'Porções' | 'Bebidas'>(initialSeoRoute.category);
+  const [menuSearchQuery, setMenuSearchQuery] = useState(initialSeoRoute.search);
+  const [view, setView] = useState<'menu' | 'store' | 'game' | 'admin' | 'about' | 'profile'>(initialSeoRoute.view);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -127,7 +150,43 @@ export default function App() {
   
   const [logoClicks, setLogoClicks] = useState(0);
   const [showFlyingDog, setShowFlyingDog] = useState(false);
-  const [showIntro, setShowIntro] = useState(true);
+  const [showIntro, setShowIntro] = useState(!initialSeoRoute.skipIntro);
+
+  useEffect(() => {
+    const origin = window.location.hostname.includes('localhost') || window.location.hostname.includes('127.0.0.1')
+      ? 'https://nickellanches.com.br'
+      : window.location.origin;
+
+    let pageTitle = 'Nickel Lanches | Melhor Xis e Delivery em Passo Fundo - RS';
+    let pageDescription = 'Peça o melhor Xis artesanal e cachorro-quente prensado de Passo Fundo na Nickel Lanches! Delivery rápido no Petrópolis, Centro, Boqueirão e toda a cidade.';
+    let canonicalPath = '/';
+
+    if (view === 'store') {
+      if (selectedCategory === 'Xis') {
+        pageTitle = 'Melhor Xis em Passo Fundo - RS | Xis Artesanal Nickel Lanches';
+        pageDescription = 'Peça o melhor xis artesanal de Passo Fundo na Nickel Lanches! Xis Olympus, Magma, Cemuche, Bomba, Filé e Tradicionais com entrega rápida.';
+        canonicalPath = '/xis-passo-fundo';
+      } else if (selectedCategory === 'Cachorro Quente') {
+        pageTitle = 'Cachorro-Quente Prensado em Passo Fundo | Nickel Lanches';
+        pageDescription = 'Cachorro-quente prensado recheado em Passo Fundo - RS é na Nickel Lanches! Entrega rápida no Petrópolis, Centro, Boqueirão e toda Passo Fundo.';
+        canonicalPath = '/cachorro-quente-passo-fundo';
+      } else {
+        pageTitle = 'Cardápio Nickel Lanches | Xis e Cachorro Quente Passo Fundo';
+        pageDescription = 'Confira o cardápio completo da Nickel Lanches em Passo Fundo - RS: Xis Olympus, Magma, Cemuche, Bomba, cachorro-quente prensado, combos e porções.';
+        canonicalPath = '/cardapio';
+      }
+    } else if (view === 'about') {
+      pageTitle = 'Quem Somos | Nickel Lanches Passo Fundo - Petrópolis';
+      pageDescription = 'Conheça a história da Nickel Lanches na Rua Uruguai, 919 - Petrópolis, Passo Fundo - RS. Lancheria artesanal com delivery em toda a cidade.';
+      canonicalPath = '/quem-somos';
+    }
+
+    document.title = pageTitle;
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) descEl.setAttribute('content', pageDescription);
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.setAttribute('href', `${origin}${canonicalPath}`);
+  }, [view, selectedCategory]);
 
   const handleCloseIntro = () => {
     setShowIntro(false);
@@ -201,7 +260,7 @@ export default function App() {
 
   useEffect(() => {
     if (!window.history.state) {
-      window.history.replaceState({ view: 'menu' }, '');
+      window.history.replaceState({ view: initialSeoRoute.view }, '');
     }
 
     const handlePopState = (e: PopStateEvent) => {
@@ -1618,9 +1677,26 @@ export default function App() {
       {/* Instagram Feed */}
       <InstagramFeed />
 
+      {/* SEO Local Passo Fundo + Bairros Atendidos + FAQ */}
+      <PassoFundoSeoSection
+        onGoToStore={(category) => {
+          if (category) setSelectedCategory(category);
+          navigateToView('store');
+          window.scrollTo(0, 0);
+        }}
+      />
+
       {/* Footer / Contato */}
       <div id="contato">
-        <Footer onOpenModal={setActiveModal} onOpenAdmin={() => navigateToView('admin')} />
+        <Footer
+          onOpenModal={setActiveModal}
+          onOpenAdmin={() => navigateToView('admin')}
+          onNavigateCategory={(category) => {
+            setSelectedCategory(category);
+            navigateToView('store');
+            window.scrollTo(0, 0);
+          }}
+        />
       </div>
     </div>
   );

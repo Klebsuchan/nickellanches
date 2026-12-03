@@ -35,6 +35,59 @@ const DESTAQUES_PREVIEWS = [
 
 let globalDestaqueCounter = 0;
 
+const ROUTE_SEO_META: Record<string, { title: string; description: string; image: string; path: string }> = {
+  '/cardapio': {
+    title: 'Cardápio Nickel Lanches | Xis e Cachorro Quente Passo Fundo',
+    description: 'Confira o cardápio completo da Nickel Lanches em Passo Fundo - RS: Xis Olympus, Magma, Cemuche, Bomba, cachorro-quente prensado, combos e porções com delivery rápido.',
+    image: '/images/destaques-magma-ok.jpg',
+    path: '/cardapio'
+  },
+  '/xis-passo-fundo': {
+    title: 'Melhor Xis em Passo Fundo - RS | Xis Artesanal Nickel Lanches',
+    description: 'Peça o melhor xis artesanal de Passo Fundo na Nickel Lanches! Xis Olympus, Magma, Cemuche, Bomba, Filé e Tradicionais com entrega rápida no Petrópolis e toda a cidade.',
+    image: '/images/olympus-destaque.jpeg',
+    path: '/xis-passo-fundo'
+  },
+  '/cachorro-quente-passo-fundo': {
+    title: 'Cachorro-Quente Prensado em Passo Fundo | Nickel Lanches',
+    description: 'Cachorro-quente prensado recheado em Passo Fundo - RS é na Nickel Lanches! Sabor artesanal, entrega rápida no Petrópolis, Centro, Boqueirão e toda Passo Fundo.',
+    image: '/images/destaquecemuche.jpg',
+    path: '/cachorro-quente-passo-fundo'
+  },
+  '/delivery-passo-fundo': {
+    title: 'Delivery de Lanches em Passo Fundo - RS | Nickel Lanches',
+    description: 'Delivery de lanches em Passo Fundo - RS (terça a domingo, 18h30 às 22h30). Entregamos xis, cachorro-quente e combos no Petrópolis, Centro, Boqueirão, UPF e mais bairros.',
+    image: '/images/destaquebomba.jpg',
+    path: '/delivery-passo-fundo'
+  },
+  '/quem-somos': {
+    title: 'Quem Somos | Nickel Lanches Passo Fundo - Petrópolis',
+    description: 'Conheça a história da Nickel Lanches na Rua Uruguai, 919 - Petrópolis, Passo Fundo - RS. Lancheria artesanal apaixonada por xis, cachorro-quente e atendimento de excelência.',
+    image: '/logo.png',
+    path: '/quem-somos'
+  }
+};
+
+const ADMIN_NOINDEX_PATHS = new Set([
+  '/admin',
+  '/painel-admin',
+  '/painel',
+  '/gerenciador',
+  '/impressao-automatica'
+]);
+
+function isSocialPreviewCrawler(userAgent: string): boolean {
+  const ua = userAgent.toLowerCase();
+  return (
+    ua.includes('whatsapp') ||
+    ua.includes('facebookexternalhit') ||
+    ua.includes('twitterbot') ||
+    ua.includes('telegrambot') ||
+    ua.includes('slackbot') ||
+    ua.includes('discordbot')
+  );
+}
+
 function injectDestaqueIntoHtml(html: string, req: express.Request): string {
   let host = req.get('x-forwarded-host') || req.get('host') || 'nickellanches.com.br';
   let proto = req.get('x-forwarded-proto') || (req.secure ? 'https' : 'http');
@@ -43,30 +96,54 @@ function injectDestaqueIntoHtml(html: string, req: express.Request): string {
     proto = 'https';
   }
   const baseUrl = `${proto}://${host}`;
+  const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+  const routeMeta = ROUTE_SEO_META[cleanPath.toLowerCase()];
 
-  const queryDestaque = (req.query.destaque || req.query.d || req.query.banner || '') as string;
-  let destaque = DESTAQUES_PREVIEWS.find(d => 
-    d.key.toLowerCase() === queryDestaque.toLowerCase() ||
-    d.name.toLowerCase().includes(queryDestaque.toLowerCase())
-  );
+  const queryDestaque = ((req.query.destaque || req.query.d || req.query.banner || '') as string).trim();
+  let destaque = queryDestaque
+    ? DESTAQUES_PREVIEWS.find(d =>
+        d.key.toLowerCase() === queryDestaque.toLowerCase() ||
+        d.name.toLowerCase().includes(queryDestaque.toLowerCase())
+      )
+    : undefined;
 
-  if (!destaque) {
+  const userAgent = req.headers['user-agent'] || '';
+  const shouldRotateForSocial = !routeMeta && !destaque && isSocialPreviewCrawler(userAgent);
+  if (shouldRotateForSocial) {
     const idx = globalDestaqueCounter % DESTAQUES_PREVIEWS.length;
     globalDestaqueCounter++;
     destaque = DESTAQUES_PREVIEWS[idx];
   }
 
-  const fullImageUrl = `${baseUrl}${destaque.image}`;
-  const title = `Nickel Lanches | ${destaque.name} - O Melhor Lanche de Passo Fundo`;
-
   let updated = html;
-  updated = updated.replace(/<meta property="og:image" content="[^"]*"/i, `<meta property="og:image" content="${fullImageUrl}"`);
-  updated = updated.replace(/<meta property="og:image:secure_url" content="[^"]*"/i, `<meta property="og:image:secure_url" content="${fullImageUrl}"`);
-  updated = updated.replace(/<meta name="twitter:image" content="[^"]*"/i, `<meta name="twitter:image" content="${fullImageUrl}"`);
-  updated = updated.replace(/<meta property="og:title" content="[^"]*"/i, `<meta property="og:title" content="${title}"`);
-  updated = updated.replace(/<meta name="twitter:title" content="[^"]*"/i, `<meta name="twitter:title" content="${title}"`);
-  updated = updated.replace(/<meta property="og:description" content="[^"]*"/i, `<meta property="og:description" content="${destaque.description}"`);
-  updated = updated.replace(/<meta name="twitter:description" content="[^"]*"/i, `<meta name="twitter:description" content="${destaque.description}"`);
+
+  if (destaque) {
+    const fullImageUrl = `${baseUrl}${destaque.image}`;
+    const title = `Nickel Lanches | ${destaque.name} em Passo Fundo - RS`;
+    updated = updated.replace(/<meta property="og:image" content="[^"]*"/i, `<meta property="og:image" content="${fullImageUrl}"`);
+    updated = updated.replace(/<meta property="og:image:secure_url" content="[^"]*"/i, `<meta property="og:image:secure_url" content="${fullImageUrl}"`);
+    updated = updated.replace(/<meta name="twitter:image" content="[^"]*"/i, `<meta name="twitter:image" content="${fullImageUrl}"`);
+    updated = updated.replace(/<meta property="og:title" content="[^"]*"/i, `<meta property="og:title" content="${title}"`);
+    updated = updated.replace(/<meta name="twitter:title" content="[^"]*"/i, `<meta name="twitter:title" content="${title}"`);
+    updated = updated.replace(/<meta property="og:description" content="[^"]*"/i, `<meta property="og:description" content="${destaque.description}"`);
+    updated = updated.replace(/<meta name="twitter:description" content="[^"]*"/i, `<meta name="twitter:description" content="${destaque.description}"`);
+  } else if (routeMeta) {
+    const canonicalUrl = `${baseUrl}${routeMeta.path}`;
+    const fullImageUrl = `${baseUrl}${routeMeta.image}`;
+    updated = updated.replace(/<title>[^<]*<\/title>/i, `<title>${routeMeta.title}</title>`);
+    updated = updated.replace(/<meta name="title" content="[^"]*"/i, `<meta name="title" content="${routeMeta.title}"`);
+    updated = updated.replace(/<meta name="description" content="[^"]*"/i, `<meta name="description" content="${routeMeta.description}"`);
+    updated = updated.replace(/<link rel="canonical" href="[^"]*"/i, `<link rel="canonical" href="${canonicalUrl}"`);
+    updated = updated.replace(/<meta property="og:url" content="[^"]*"/i, `<meta property="og:url" content="${canonicalUrl}"`);
+    updated = updated.replace(/<meta property="twitter:url" content="[^"]*"/i, `<meta property="twitter:url" content="${canonicalUrl}"`);
+    updated = updated.replace(/<meta property="og:title" content="[^"]*"/i, `<meta property="og:title" content="${routeMeta.title}"`);
+    updated = updated.replace(/<meta name="twitter:title" content="[^"]*"/i, `<meta name="twitter:title" content="${routeMeta.title}"`);
+    updated = updated.replace(/<meta property="og:description" content="[^"]*"/i, `<meta property="og:description" content="${routeMeta.description}"`);
+    updated = updated.replace(/<meta name="twitter:description" content="[^"]*"/i, `<meta name="twitter:description" content="${routeMeta.description}"`);
+    updated = updated.replace(/<meta property="og:image" content="[^"]*"/i, `<meta property="og:image" content="${fullImageUrl}"`);
+    updated = updated.replace(/<meta property="og:image:secure_url" content="[^"]*"/i, `<meta property="og:image:secure_url" content="${fullImageUrl}"`);
+    updated = updated.replace(/<meta name="twitter:image" content="[^"]*"/i, `<meta name="twitter:image" content="${fullImageUrl}"`);
+  }
 
   return updated;
 }
@@ -1108,6 +1185,10 @@ async function startServer() {
       
       if (req.method === 'GET' && isHtmlRequest && !url.startsWith('/api') && !url.startsWith('/@') && !url.includes('.')) {
         try {
+          const cleanReqPath = (req.path || '/').replace(/\/+$/, '').toLowerCase() || '/';
+          if (ADMIN_NOINDEX_PATHS.has(cleanReqPath)) {
+            res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+          }
           const indexPath = path.resolve(process.cwd(), 'index.html');
           let template = fs.readFileSync(indexPath, 'utf-8');
           template = await vite.transformIndexHtml(url, template);
@@ -1126,6 +1207,10 @@ async function startServer() {
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       try {
+        const cleanReqPath = (req.path || '/').replace(/\/+$/, '').toLowerCase() || '/';
+        if (ADMIN_NOINDEX_PATHS.has(cleanReqPath)) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
         const indexPath = path.join(distPath, 'index.html');
         if (fs.existsSync(indexPath)) {
           const template = fs.readFileSync(indexPath, 'utf-8');

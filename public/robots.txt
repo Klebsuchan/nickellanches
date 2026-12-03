@@ -1,9 +1,21 @@
 # robots.txt for Nickel Lanches - Passo Fundo - RS
 User-agent: *
 Allow: /
+Disallow: /admin
+Disallow: /painel-admin
+Disallow: /painel
+Disallow: /gerenciador
+Disallow: /impressao-automatica
+Disallow: /api/
 
 User-agent: Googlebot
 Allow: /
+Disallow: /admin
+Disallow: /painel-admin
+Disallow: /painel
+Disallow: /gerenciador
+Disallow: /impressao-automatica
+Disallow: /api/
 
 User-agent: Googlebot-Image
 Allow: /images/

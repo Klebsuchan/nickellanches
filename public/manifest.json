@@ -1,6 +1,9 @@
 {
-  "name": "Nickel Lanches",
-  "short_name": "Nickel",
+  "name": "Nickel Lanches Passo Fundo - Xis e Cachorro Quente",
+  "short_name": "Nickel Lanches",
+  "description": "O melhor Xis artesanal e Cachorro-Quente prensado de Passo Fundo - RS. Delivery rápido no Petrópolis e toda a cidade.",
+  "start_url": "/",
+  "lang": "pt-BR",
   "icons": [
     {
       "src": "/logo.png",

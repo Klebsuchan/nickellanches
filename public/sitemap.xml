@@ -3,22 +3,67 @@
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://nickellanches.com.br/</loc>
-    <lastmod>2026-08-31</lastmod>
+    <lastmod>2026-12-03</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image>
-      <image:loc>https://nickellanches.com.br/images/comboloucura.jpg</image:loc>
-      <image:title>Nickel Lanches - O Melhor Xis Gourmet e Cachorro-Quente de Passo Fundo - RS</image:title>
-      <image:caption>Xis Artesanal Prensado e Cachorro Quente em Passo Fundo</image:caption>
+      <image:loc>https://nickellanches.com.br/images/destaques-magma-ok.jpg</image:loc>
+      <image:title>Xis Magma - Nickel Lanches Passo Fundo RS</image:title>
+      <image:caption>Melhor Xis Artesanal Prensado de Passo Fundo no Bairro Petrópolis</image:caption>
     </image:image>
     <image:image>
-      <image:loc>https://nickellanches.com.br/images/nickeldog-1.avif</image:loc>
-      <image:title>Cachorro Quente Prensado Especial Nickel Lanches Passo Fundo</image:title>
-      <image:caption>Cachorro Quente no capricho em Passo Fundo - RS</image:caption>
+      <image:loc>https://nickellanches.com.br/images/destaquecemuche.jpg</image:loc>
+      <image:title>Xis Cemuche - Nickel Lanches Passo Fundo</image:title>
+      <image:caption>Xis Cemuche com 2 carnes e cebola caramelizada em Passo Fundo RS</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://nickellanches.com.br/images/destaquebomba.jpg</image:loc>
+      <image:title>Xis Bomba Gigante - Nickel Lanches Passo Fundo</image:title>
+      <image:caption>Xis Bomba com bacon e batata frita delivery em Passo Fundo RS</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://nickellanches.com.br/images/olympus-destaque.jpeg</image:loc>
+      <image:title>Xis Olympus - Nickel Lanches Passo Fundo</image:title>
+      <image:caption>Xis Olympus artesanal com anéis de cebola e bacon em Passo Fundo</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://nickellanches.com.br/logo.png</image:loc>
-      <image:title>Logo Oficial Nickel Lanches</image:title>
+      <image:title>Logo Oficial Nickel Lanches Passo Fundo</image:title>
     </image:image>
+  </url>
+  <url>
+    <loc>https://nickellanches.com.br/cardapio</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.95</priority>
+    <image:image>
+      <image:loc>https://nickellanches.com.br/images/combofamilia.jpg</image:loc>
+      <image:title>Cardápio Nickel Lanches Passo Fundo - Xis, Combos e Cachorro Quente</image:title>
+      <image:caption>Cardápio completo com delivery rápido em Passo Fundo RS</image:caption>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://nickellanches.com.br/xis-passo-fundo</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://nickellanches.com.br/cachorro-quente-passo-fundo</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://nickellanches.com.br/delivery-passo-fundo</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://nickellanches.com.br/quem-somos</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.75</priority>
   </url>
 </urlset>
