@@ -36,15 +36,20 @@ export default function AutoPrintApp({
     }
   });
 
-  const verifyBridge = async () => {
+  const verifyBridge = async (localOnly = false) => {
     setIsCheckingBridge(true);
-    const st = await checkWindowsBridgeStatus();
-    setBridgeStatus(st);
+    const st = await checkWindowsBridgeStatus({ localOnly });
+    setBridgeStatus((prev) => {
+      if (localOnly && !st.connected && prev.connected) {
+        return prev;
+      }
+      return st;
+    });
     setIsCheckingBridge(false);
   };
 
   useEffect(() => {
-    verifyBridge();
+    verifyBridge(false);
     const unsubCloudBridge = subscribeToBridgeStatus((cloudSt) => {
       if (cloudSt.connected) {
         const isV5 = (cloudSt.bridgeVersion || 0) >= 5;
@@ -56,7 +61,7 @@ export default function AutoPrintApp({
         });
       }
     });
-    const interval = setInterval(verifyBridge, 4000);
+    const interval = setInterval(() => verifyBridge(true), 5000);
     return () => {
       unsubCloudBridge();
       clearInterval(interval);
@@ -273,7 +278,7 @@ export default function AutoPrintApp({
             </div>
             <button
               type="button"
-              onClick={verifyBridge}
+              onClick={() => verifyBridge(false)}
               className="p-1.5 bg-stone-800 hover:bg-stone-700 rounded-lg text-stone-300 shrink-0 cursor-pointer"
               title="Verificar conexão com o aplicativo no Windows"
             >

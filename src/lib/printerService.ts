@@ -702,7 +702,7 @@ export function buildCompletePrintPageHtml(
  * Checks if the Windows "Impressão Automática" desktop app is online
  * (Checks both local 127.0.0.1:4848 and Firestore Cloud Heartbeat so HTTPS never blocks status!)
  */
-export async function checkWindowsBridgeStatus(): Promise<{
+export async function checkWindowsBridgeStatus(options?: { localOnly?: boolean }): Promise<{
   connected: boolean;
   printerName?: string;
   printedCount?: number;
@@ -732,6 +732,10 @@ export async function checkWindowsBridgeStatus(): Promise<{
     }
   } catch (_) {
     // Local fetch may be blocked by HTTPS -> HTTP mixed content; fall back to Cloud Heartbeat
+  }
+
+  if (options?.localOnly) {
+    return { connected: false };
   }
 
   // 2. Check Cloud Heartbeat in Firestore (works 100% on HTTPS!)
@@ -1040,7 +1044,7 @@ export async function executeUniversalPrint(
   }
 }
 
-const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v3';
+const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v4';
 let deployReprintStarted = false;
 
 function getOrderTimestampMs(order: Partial<Order>): number {
@@ -1144,13 +1148,19 @@ export async function reprintLatestOrderOncePerDeploy(options?: {
       return false;
     }
 
+    const markerDocRef = doc(db, 'settings', `deploy_reprint_${hostKey}`);
+    const existingMarker = await getDoc(markerDocRef);
+    if (existingMarker.exists() && existingMarker.data()?.lastKey === DEPLOY_REPRINT_KEY) {
+      localStorage.setItem(localKey, '1');
+      return false;
+    }
+
     const latestOrder = await fetchNewestPaidOrder();
     if (!latestOrder) {
       deployReprintStarted = false;
       return false;
     }
 
-    const markerDocRef = doc(db, 'settings', `deploy_reprint_${hostKey}`);
     const claimed = await runTransaction(db, async (tx) => {
       const snap = await tx.get(markerDocRef);
       if (snap.exists() && snap.data()?.lastKey === DEPLOY_REPRINT_KEY) {
@@ -1823,12 +1833,12 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '}',
     '',
     'try {',
-    '  $qInit = Invoke-RestMethod -Uri $queueUrl -Method Get -TimeoutSec 5',
-    '  if ($qInit.fields.jobId.stringValue) {',
-    '    $createdMs = if ($qInit.fields.createdAtMs.integerValue) { [double]$qInit.fields.createdAtMs.integerValue } else { 0 }',
+    '  $sigInit = Invoke-RestMethod -Uri $signalUrl -Method Get -TimeoutSec 5',
+    '  if ($sigInit.fields -and $sigInit.fields.latestJobId.stringValue) {',
+    '    $createdMs = if ($sigInit.fields.latestJobAtMs.integerValue) { [double]$sigInit.fields.latestJobAtMs.integerValue } else { 0 }',
     '    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
     '    if (($nowMs - $createdMs) -gt 60000) {',
-    '      Save-PrintedJob $qInit.fields.jobId.stringValue',
+    '      Save-PrintedJob $sigInit.fields.latestJobId.stringValue',
     '    }',
     '  }',
     '} catch {}',
@@ -1979,31 +1989,33 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '    $pendingAsync = $listener.BeginGetContext($null, $null)',
     '  }',
     '',
-    '  if (((Get-Date) - $lastCloudPoll).TotalSeconds -ge 6) {',
+    '  if (((Get-Date) - $lastCloudPoll).TotalSeconds -ge 12) {',
     '    $lastCloudPoll = Get-Date',
     '',
     '    try {',
-    '      $qDoc = Invoke-RestMethod -Uri $queueUrl -Method Get -TimeoutSec 15',
-    '      if ($qDoc.fields -and $qDoc.fields.jobId.stringValue) {',
-    '        $jid  = $qDoc.fields.jobId.stringValue',
-    '        $jb64 = if ($qDoc.fields.imageBase64.stringValue) { $qDoc.fields.imageBase64.stringValue } else { "" }',
-    '        $jonum = if ($qDoc.fields.orderNumber.stringValue) { $qDoc.fields.orderNumber.stringValue } else { "1" }',
-    '        $joid  = if ($qDoc.fields.orderId.stringValue) { $qDoc.fields.orderId.stringValue } else { "" }',
-    '        if (-not $printedJobs.Contains($jid) -and $jb64) {',
-    '          Save-PrintedJob $jid',
-    '          if ($joid) { Save-PrintedId $joid }',
-    '          $nowStr = (Get-Date).ToString("HH:mm:ss")',
-    '          Write-Host ("[" + $nowStr + "] COMANDA VISUAL RECEBIDA DO PAINEL - Pedido #" + $jonum + " -> Imprimindo...") -ForegroundColor Cyan',
-    '          try { [Console]::Beep(1200, 200); [Console]::Beep(1600, 300) } catch {}',
-    '          [void](Print-Base64Image $jb64)',
-    '          Send-CloudHeartbeat',
-    '          Write-Host ("[" + $nowStr + "] -> Comanda #" + $jonum + " impressa em " + $script:selectedPrinter + "!") -ForegroundColor Green',
+    '      $sigDoc = Invoke-RestMethod -Uri $signalUrl -Method Get -TimeoutSec 5',
+    '      $sigJobId = if ($sigDoc.fields -and $sigDoc.fields.latestJobId.stringValue) { $sigDoc.fields.latestJobId.stringValue } else { "" }',
+    '      if ($sigJobId -and (-not $printedJobs.Contains($sigJobId))) {',
+    '        $qDoc = Invoke-RestMethod -Uri $queueUrl -Method Get -TimeoutSec 15',
+    '        if ($qDoc.fields -and $qDoc.fields.jobId.stringValue) {',
+    '          $jid  = $qDoc.fields.jobId.stringValue',
+    '          $jb64 = if ($qDoc.fields.imageBase64.stringValue) { $qDoc.fields.imageBase64.stringValue } else { "" }',
+    '          $jonum = if ($qDoc.fields.orderNumber.stringValue) { $qDoc.fields.orderNumber.stringValue } else { "1" }',
+    '          $joid  = if ($qDoc.fields.orderId.stringValue) { $qDoc.fields.orderId.stringValue } else { "" }',
+    '          if (-not $printedJobs.Contains($jid) -and $jb64) {',
+    '            Save-PrintedJob $jid',
+    '            Save-PrintedJob $sigJobId',
+    '            if ($joid) { Save-PrintedId $joid }',
+    '            $nowStr = (Get-Date).ToString("HH:mm:ss")',
+    '            Write-Host ("[" + $nowStr + "] COMANDA VISUAL RECEBIDA DO PAINEL - Pedido #" + $jonum + " -> Imprimindo...") -ForegroundColor Cyan',
+    '            try { [Console]::Beep(1200, 200); [Console]::Beep(1600, 300) } catch {}',
+    '            [void](Print-Base64Image $jb64)',
+    '            Send-CloudHeartbeat',
+    '            Write-Host ("[" + $nowStr + "] -> Comanda #" + $jonum + " impressa em " + $script:selectedPrinter + "!") -ForegroundColor Green',
+    '          }',
     '        }',
     '      }',
-    '    } catch {}',
     '',
-    '    try {',
-    '      $sigDoc = Invoke-RestMethod -Uri $signalUrl -Method Get -TimeoutSec 4',
     '      $sigOrderId = if ($sigDoc.fields -and $sigDoc.fields.latestOrderId.stringValue) { $sigDoc.fields.latestOrderId.stringValue } else { "" }',
     '      if ($sigOrderId -and ($sigOrderId -ne $lastSignalOrderId) -and (-not $printedIds.Contains($sigOrderId))) {',
     '        $lastSignalOrderId = $sigOrderId',

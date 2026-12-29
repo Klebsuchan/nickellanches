@@ -1558,6 +1558,11 @@ export const enqueueCloudPrintJob = async (job: {
       force: Boolean(job.force),
       createdAtMs: Date.now(),
     });
+    // Atualiza ponteiro leve em settings/print_signal para a ponte Windows evitar ler 100KB a cada ciclo
+    await setDoc(doc(db, 'settings', 'print_signal'), {
+      latestJobId: jobId,
+      latestJobAtMs: Date.now(),
+    }, { merge: true }).catch(() => {});
     return true;
   } catch (e) {
     console.warn('Erro ao enviar comanda para fila na nuvem:', e);
