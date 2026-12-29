@@ -170,7 +170,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json());
+  app.use(express.json({ limit: '5mb' }));
 
   // Armazenamento em arquivo para persistência garantida de pedidos (independente de cota do Firestore)
   const ORDERS_FILE = path.resolve(process.cwd(), 'orders-storage.json');
@@ -251,12 +251,15 @@ async function startServer() {
       // Se for pedido pago confirmado, atualiza sinal de impressão
       const isPaid = (body.isPaid === true || body.paymentStatus === 'pago');
       if (isPaid) {
+        const prevSig = readJsonFile<any>('print-signal.json', printSignalState);
         printSignalState = {
+          ...prevSig,
           latestOrderId: body.id,
           orderNumber: body.orderNumber || 1,
           isPaid: true,
           updatedAtMs: Date.now()
         };
+        writeJsonFile('print-signal.json', printSignalState);
       }
 
       return res.json({ success: true, order: body });
@@ -278,12 +281,15 @@ async function startServer() {
 
         // Se foi marcado como pago pelo admin, dispara sinal de impressão imediata
         if (updates.isPaid === true || updates.paymentStatus === 'pago') {
+          const prevSig = readJsonFile<any>('print-signal.json', printSignalState);
           printSignalState = {
+            ...prevSig,
             latestOrderId: orderId,
             orderNumber: currentOrders[idx].orderNumber || 1,
             isPaid: true,
             updatedAtMs: Date.now()
           };
+          writeJsonFile('print-signal.json', printSignalState);
         }
 
         return res.json({ success: true, order: currentOrders[idx] });
@@ -306,20 +312,165 @@ async function startServer() {
     }
   });
 
+  // Utilitários genéricos de armazenamento JSON local (sem depender de cota do Firestore)
+  const readJsonFile = <T>(filename: string, fallback: T): T => {
+    try {
+      const p = path.resolve(process.cwd(), filename);
+      if (fs.existsSync(p)) {
+        return JSON.parse(fs.readFileSync(p, 'utf-8')) as T;
+      }
+    } catch {}
+    return fallback;
+  };
+  const writeJsonFile = (filename: string, data: any) => {
+    try {
+      fs.writeFileSync(path.resolve(process.cwd(), filename), JSON.stringify(data, null, 2), 'utf-8');
+    } catch {}
+  };
+
+  printSignalState = readJsonFile('print-signal.json', printSignalState);
+
   // Endpoints para sinal de impressão automática
   app.get('/api/print-signal', (req, res) => {
-    res.json(printSignalState);
+    res.json(readJsonFile('print-signal.json', printSignalState));
   });
 
   app.post('/api/print-signal', (req, res) => {
     const body = req.body || {};
+    const prev = readJsonFile<any>('print-signal.json', printSignalState);
     printSignalState = {
-      latestOrderId: body.latestOrderId || '',
-      orderNumber: body.orderNumber || 1,
-      isPaid: Boolean(body.isPaid),
+      ...prev,
+      ...(body.latestOrderId !== undefined ? { latestOrderId: body.latestOrderId } : {}),
+      ...(body.orderNumber !== undefined ? { orderNumber: body.orderNumber } : {}),
+      ...(body.isPaid !== undefined ? { isPaid: Boolean(body.isPaid) } : {}),
+      ...(body.latestJobId !== undefined ? { latestJobId: body.latestJobId } : {}),
+      ...(body.latestJobAtMs !== undefined ? { latestJobAtMs: body.latestJobAtMs } : {}),
       updatedAtMs: Date.now()
     };
+    writeJsonFile('print-signal.json', printSignalState);
     res.json({ success: true, signal: printSignalState });
+  });
+
+  // Fila de impressão visual (Windows .bat & painel)
+  app.get('/api/print-queue', (_req, res) => {
+    res.json(readJsonFile('print-queue.json', {}));
+  });
+
+  app.post('/api/print-queue', (req, res) => {
+    const job = req.body || {};
+    const payload = {
+      jobId: job.jobId || `job_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      orderId: String(job.orderId || 'manual'),
+      orderNumber: String(job.orderNumber || '1'),
+      imageBase64: job.imageBase64 || '',
+      viasBase64: Array.isArray(job.viasBase64) ? job.viasBase64 : [],
+      html: job.html || '',
+      force: Boolean(job.force),
+      createdAtMs: Number(job.createdAtMs) || Date.now(),
+    };
+    writeJsonFile('print-queue.json', payload);
+    const prevSig = readJsonFile<any>('print-signal.json', printSignalState);
+    printSignalState = {
+      ...prevSig,
+      latestJobId: payload.jobId,
+      latestJobAtMs: payload.createdAtMs,
+      updatedAtMs: Date.now(),
+    };
+    writeJsonFile('print-signal.json', printSignalState);
+    res.json({ success: true, jobId: payload.jobId });
+  });
+
+  // Heartbeat da ponte Windows
+  app.get('/api/bridge-status', (_req, res) => {
+    res.json(readJsonFile('bridge-status.json', { connected: false }));
+  });
+
+  app.post('/api/bridge-status', (req, res) => {
+    const body = req.body || {};
+    const next = {
+      printerName: String(body.printerName || 'Impressora Padrão do Windows'),
+      printedCount: Number(body.printedCount || 0),
+      lastSeenMs: Number(body.lastSeenMs) || Date.now(),
+      autoStartEnabled: Boolean(body.autoStartEnabled ?? true),
+      bridgeVersion: Number(body.bridgeVersion || 6),
+    };
+    writeJsonFile('bridge-status.json', next);
+    res.json({ success: true, ...next });
+  });
+
+  // Configurações de impressora, pagamentos, site, catálogo, feedbacks, usuários e contador diário
+  app.get('/api/printer-settings', (_req, res) => {
+    res.json(readJsonFile('printer-settings.json', null));
+  });
+  app.post('/api/printer-settings', (req, res) => {
+    const next = { ...(req.body || {}), updatedAtMs: Date.now() };
+    writeJsonFile('printer-settings.json', next);
+    res.json({ success: true, settings: next });
+  });
+
+  app.get('/api/payment-settings', (_req, res) => {
+    res.json(readJsonFile('payment-settings.json', null));
+  });
+  app.post('/api/payment-settings', (req, res) => {
+    const next = { ...(req.body || {}), updatedAtMs: Date.now() };
+    writeJsonFile('payment-settings.json', next);
+    res.json({ success: true, settings: next });
+  });
+
+  app.get('/api/site-settings', (_req, res) => {
+    res.json(readJsonFile('site-settings.json', null));
+  });
+  app.post('/api/site-settings', (req, res) => {
+    const next = { ...(req.body || {}), updatedAtMs: Date.now() };
+    writeJsonFile('site-settings.json', next);
+    res.json({ success: true, settings: next });
+  });
+
+  app.get('/api/catalog', (_req, res) => {
+    res.json(readJsonFile('catalog-data.json', { products: null, promos: null, banners: null }));
+  });
+  app.post('/api/catalog', (req, res) => {
+    const cur = readJsonFile<any>('catalog-data.json', { products: null, promos: null, banners: null });
+    const body = req.body || {};
+    const next = {
+      products: body.products !== undefined ? body.products : cur.products,
+      promos: body.promos !== undefined ? body.promos : cur.promos,
+      banners: body.banners !== undefined ? body.banners : cur.banners,
+      updatedAtMs: Date.now(),
+    };
+    writeJsonFile('catalog-data.json', next);
+    res.json({ success: true, ...next });
+  });
+
+  app.get('/api/feedbacks', (_req, res) => {
+    res.json(readJsonFile('feedbacks-data.json', []));
+  });
+  app.post('/api/feedbacks', (req, res) => {
+    const cur = readJsonFile<any[]>('feedbacks-data.json', []);
+    const item = { ...(req.body || {}), id: req.body?.id || `fb_${Date.now()}`, createdAt: new Date().toISOString() };
+    const next = [item, ...cur].slice(0, 100);
+    writeJsonFile('feedbacks-data.json', next);
+    res.json({ success: true, feedback: item });
+  });
+
+  app.get('/api/users/:uid', (req, res) => {
+    const users = readJsonFile<Record<string, any>>('users-data.json', {});
+    res.json(users[req.params.uid] || null);
+  });
+  app.post('/api/users/:uid', (req, res) => {
+    const users = readJsonFile<Record<string, any>>('users-data.json', {});
+    const uid = req.params.uid;
+    users[uid] = { ...(users[uid] || {}), ...(req.body || {}), updatedAtMs: Date.now() };
+    writeJsonFile('users-data.json', users);
+    res.json({ success: true, user: users[uid] });
+  });
+
+  app.post('/api/order-number', (_req, res) => {
+    const today = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    const cur = readJsonFile<{ date: string; count: number }>('daily-counter.json', { date: today, count: 0 });
+    const count = cur.date === today ? (Number(cur.count) || 0) + 1 : 1;
+    writeJsonFile('daily-counter.json', { date: today, count });
+    res.json({ orderNumber: count, date: today });
   });
 
   // ====================================================================
@@ -488,12 +639,15 @@ async function startServer() {
         saveStoredOrders(currentOrders);
 
         if (!wasAlreadyPaid) {
+          const prevSig = readJsonFile<any>('print-signal.json', printSignalState);
           printSignalState = {
+            ...prevSig,
             latestOrderId: currentOrders[idx].id,
             orderNumber: currentOrders[idx].orderNumber || 1,
             isPaid: true,
             updatedAtMs: Date.now()
           };
+          writeJsonFile('print-signal.json', printSignalState);
           console.log(`[Stripe Auto-Baixa] Pedido #${currentOrders[idx].orderNumber || currentOrders[idx].id} confirmado automaticamente via Stripe!`);
         }
         return currentOrders[idx];

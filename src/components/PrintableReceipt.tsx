@@ -230,8 +230,8 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
         </div>
       </div>
 
-      {/* Financials / Payment (hidden if isKitchenOnly) */}
-      {!isKitchenOnly && (
+      {/* Financials / Payment */}
+      {isKitchenOnly ? (
         <div className="pt-1 pb-2 border-t-2 border-black mb-2" style={{ borderTop: '2px solid #000' }}>
           {(fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) && (
             <div className="flex justify-between text-sm font-semibold mb-0.5" style={{ color: '#000' }}>
@@ -241,7 +241,7 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
           )}
           {discount > 0.01 && (
             <div className="flex justify-between text-sm font-bold mb-0.5" style={{ color: '#000' }}>
-              <span>{isDiscount10Cashback ? 'Cashback 10% (Ped+Frete):' : 'Desconto:'}</span>
+              <span>{isDiscount10Cashback ? 'Cashback 10%:' : 'Desconto:'}</span>
               <span className="font-mono">-R$ {discount.toFixed(2).replace('.', ',')}</span>
             </div>
           )}
@@ -251,22 +251,16 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
               <span className="font-mono">R$ {fee.toFixed(2).replace('.', ',')}</span>
             </div>
           ) : isFreeShippingCashback ? (
-            <>
-              <div className="flex justify-between text-sm font-semibold mb-0.5" style={{ color: '#000' }}>
-                <span>Taxa de Entrega:</span>
-                <span className="font-mono">{origFee > 0 ? `R$ ${origFee.toFixed(2).replace('.', ',')}` : 'R$ 0,00'}</span>
-              </div>
-              <div className="flex justify-between text-sm font-black mb-1" style={{ color: '#000', fontWeight: 900 }}>
-                <span>FRETE GRÁTIS CASHBACK:</span>
-                <span className="font-mono">{origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO'}</span>
-              </div>
-            </>
+            <div className="flex justify-between text-sm font-black mb-1" style={{ color: '#000', fontWeight: 900 }}>
+              <span>FRETE GRÁTIS CASHBACK:</span>
+              <span className="font-mono">{origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO'}</span>
+            </div>
           ) : null}
 
-          <div 
+          <div
             className="flex justify-between items-center text-lg font-black border-y-2 border-black py-1.5 my-1.5"
-            style={{ 
-              borderTop: '2px solid #000000', 
+            style={{
+              borderTop: '2px solid #000000',
               borderBottom: '2px solid #000000',
               fontWeight: 900,
               color: '#000000'
@@ -276,50 +270,106 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
             <span className="font-mono text-xl">R$ {total.toFixed(2).replace('.', ',')}</span>
           </div>
 
-          {settings.showPaymentDetails && (
-            <div className="mt-2 text-sm" style={{ color: '#000' }}>
-              <div 
-                className="text-center font-black text-sm py-1 px-1 uppercase tracking-wide mb-1.5 rounded-xs"
-                style={{ 
-                  backgroundColor: '#000000', 
-                  color: '#ffffff', 
-                  WebkitPrintColorAdjust: 'exact', 
-                  printColorAdjust: 'exact',
-                  fontWeight: 900
-                }}
-              >
-                {isOrderPaid(order) ? '>>> PEDIDO PAGO E CONFIRMADO <<<' : '>>> AGUARDANDO PAGAMENTO <<<'}
-              </div>
-              <p className="font-bold break-words" style={{ color: '#000' }}>
-                Pagamento: <span className="font-black uppercase" style={{ fontWeight: 900 }}>{cleanPayment}</span>
-              </p>
-              <p className="font-bold" style={{ color: '#000' }}>
-                Status: <span className="font-black" style={{ fontWeight: 900 }}>{isOrderPaid(order) ? 'PAGO' : 'AGUARDANDO PAGAMENTO'}</span>
-              </p>
-              {order.changeFor && (
-                <p className="font-black mt-0.5" style={{ color: '#000', fontWeight: 900 }}>Troco para: R$ {order.changeFor}</p>
-              )}
-              {order.receiptAuthCode && (
-                <div 
-                  className="mt-1 p-1 border border-stone-400 text-[12px] break-words"
-                  style={{ backgroundColor: '#ffffff', border: '1px solid #888', color: '#000' }}
-                >
-                  <p className="font-bold">Autenticação: {order.receiptAuthCode}</p>
-                  {order.receiptTimestamp && <p>Horário: {order.receiptTimestamp}</p>}
-                </div>
-              )}
-            </div>
+          <p className="text-center font-black uppercase text-sm mt-1" style={{ color: '#000', fontWeight: 900 }}>
+            {cleanPayment} • {isOrderPaid(order) ? 'PAGO' : 'AGUARDANDO'}
+          </p>
+          {order.changeFor && (
+            <p className="text-center font-black text-sm mt-0.5" style={{ color: '#000', fontWeight: 900 }}>
+              Troco para: R$ {order.changeFor}
+            </p>
           )}
         </div>
-      )}
+      ) : (
+        <>
+          <div className="pt-1 pb-2 border-t-2 border-black mb-2" style={{ borderTop: '2px solid #000' }}>
+            {(fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) && (
+              <div className="flex justify-between text-sm font-semibold mb-0.5" style={{ color: '#000' }}>
+                <span>Subtotal Itens:</span>
+                <span className="font-mono">R$ {subtotal.toFixed(2).replace('.', ',')}</span>
+              </div>
+            )}
+            {discount > 0.01 && (
+              <div className="flex justify-between text-sm font-bold mb-0.5" style={{ color: '#000' }}>
+                <span>{isDiscount10Cashback ? 'Cashback 10% (Ped+Frete):' : 'Desconto:'}</span>
+                <span className="font-mono">-R$ {discount.toFixed(2).replace('.', ',')}</span>
+              </div>
+            )}
+            {fee > 0 ? (
+              <div className="flex justify-between text-sm font-semibold mb-1" style={{ color: '#000' }}>
+                <span>Taxa de Entrega:</span>
+                <span className="font-mono">R$ {fee.toFixed(2).replace('.', ',')}</span>
+              </div>
+            ) : isFreeShippingCashback ? (
+              <>
+                <div className="flex justify-between text-sm font-semibold mb-0.5" style={{ color: '#000' }}>
+                  <span>Taxa de Entrega:</span>
+                  <span className="font-mono">{origFee > 0 ? `R$ ${origFee.toFixed(2).replace('.', ',')}` : 'R$ 0,00'}</span>
+                </div>
+                <div className="flex justify-between text-sm font-black mb-1" style={{ color: '#000', fontWeight: 900 }}>
+                  <span>FRETE GRÁTIS CASHBACK:</span>
+                  <span className="font-mono">{origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO'}</span>
+                </div>
+              </>
+            ) : null}
 
-      {/* Footer */}
-      <div className="text-center pt-2 border-t-2 border-dashed border-black" style={{ borderTop: '2px dashed #000' }}>
-        {settings.printFooter && (
-          <p className="font-bold uppercase text-sm break-words" style={{ fontWeight: 700, color: '#000' }}>{settings.printFooter}</p>
-        )}
-        <p className="font-black text-sm mt-1" style={{ fontWeight: 900, color: '#000' }}>*** ATÉ A PRÓXIMA! ***</p>
-      </div>
+            <div 
+              className="flex justify-between items-center text-lg font-black border-y-2 border-black py-1.5 my-1.5"
+              style={{ 
+                borderTop: '2px solid #000000', 
+                borderBottom: '2px solid #000000',
+                fontWeight: 900,
+                color: '#000000'
+              }}
+            >
+              <span>TOTAL DO PEDIDO:</span>
+              <span className="font-mono text-xl">R$ {total.toFixed(2).replace('.', ',')}</span>
+            </div>
+
+            {settings.showPaymentDetails && (
+              <div className="mt-2 text-sm" style={{ color: '#000' }}>
+                <div 
+                  className="text-center font-black text-sm py-1 px-1 uppercase tracking-wide mb-1.5 rounded-xs"
+                  style={{ 
+                    backgroundColor: '#000000', 
+                    color: '#ffffff', 
+                    WebkitPrintColorAdjust: 'exact', 
+                    printColorAdjust: 'exact',
+                    fontWeight: 900
+                  }}
+                >
+                  {isOrderPaid(order) ? '>>> PEDIDO PAGO E CONFIRMADO <<<' : '>>> AGUARDANDO PAGAMENTO <<<'}
+                </div>
+                <p className="font-bold break-words" style={{ color: '#000' }}>
+                  Pagamento: <span className="font-black uppercase" style={{ fontWeight: 900 }}>{cleanPayment}</span>
+                </p>
+                <p className="font-bold" style={{ color: '#000' }}>
+                  Status: <span className="font-black" style={{ fontWeight: 900 }}>{isOrderPaid(order) ? 'PAGO' : 'AGUARDANDO PAGAMENTO'}</span>
+                </p>
+                {order.changeFor && (
+                  <p className="font-black mt-0.5" style={{ color: '#000', fontWeight: 900 }}>Troco para: R$ {order.changeFor}</p>
+                )}
+                {order.receiptAuthCode && (
+                  <div 
+                    className="mt-1 p-1 border border-stone-400 text-[12px] break-words"
+                    style={{ backgroundColor: '#ffffff', border: '1px solid #888', color: '#000' }}
+                  >
+                    <p className="font-bold">Autenticação: {order.receiptAuthCode}</p>
+                    {order.receiptTimestamp && <p>Horário: {order.receiptTimestamp}</p>}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="text-center pt-2 border-t-2 border-dashed border-black" style={{ borderTop: '2px dashed #000' }}>
+            {settings.printFooter && (
+              <p className="font-bold uppercase text-sm break-words" style={{ fontWeight: 700, color: '#000' }}>{settings.printFooter}</p>
+            )}
+            <p className="font-black text-sm mt-1" style={{ fontWeight: 900, color: '#000' }}>*** ATÉ A PRÓXIMA! ***</p>
+          </div>
+        </>
+      )}
 
       {/* Feed lines for physical printer cutter */}
       <div style={{ height: `${(settings.feedLines || 4) * 0.4}cm` }} className="w-full"></div>

@@ -2,8 +2,6 @@
 // Thermal Receipt Printing Service for USB & Spooler Printers (POS-80 / POS-58)
 // ======================================================================
 
-import { doc, getDoc, runTransaction, collection, getDocs } from 'firebase/firestore';
-import { db } from './firebase';
 import { Order, PrinterSettings, DEFAULT_PRINTER_SETTINGS, getPrinterSettings, getCloudBridgeStatus, enqueueCloudPrintJob, isOrderPaid } from './db';
 import { getConnectedUsbPrinter, checkAndAutoReconnectUsbPrinter, sendRawToUsbPrinter, buildReceiptEscPos } from './escpos';
 import { renderFullOrderToImage } from './receiptCanvas';
@@ -259,25 +257,34 @@ export function generateReceiptText(
   }
 
   // TOTAIS E PAGAMENTO
-  if (!isKitchenOnly) {
-    pushRaw(dline);
-    const fee = Number(order.deliveryFee) || 0;
-    const total = Number(order.totalPrice) || 0;
-    const calcSub = subtotal > 0 ? subtotal : total - fee;
-    const discount = Math.max(0, (calcSub + fee) - total);
+  pushRaw(dline);
+  const fee = Number(order.deliveryFee) || 0;
+  const total = Number(order.totalPrice) || 0;
+  const calcSub = subtotal > 0 ? subtotal : total - fee;
+  const discount = Math.max(0, (calcSub + fee) - total);
 
-    if (fee > 0 || discount > 0.01) {
-      pushDotRow('Subtotal Itens:', `R$ ${calcSub.toFixed(2).replace('.', ',')}`);
-    }
-    if (discount > 0.01) {
-      pushDotRow('Desconto:', `-R$ ${discount.toFixed(2).replace('.', ',')}`);
-    }
-    if (fee > 0) {
-      pushDotRow('Taxa de Entrega:', `R$ ${fee.toFixed(2).replace('.', ',')}`);
-    }
+  if (fee > 0 || discount > 0.01) {
+    pushDotRow('Subtotal Itens:', `R$ ${calcSub.toFixed(2).replace('.', ',')}`);
+  }
+  if (discount > 0.01) {
+    pushDotRow('Desconto:', `-R$ ${discount.toFixed(2).replace('.', ',')}`);
+  }
+  if (fee > 0) {
+    pushDotRow('Taxa de Entrega:', `R$ ${fee.toFixed(2).replace('.', ',')}`);
+  }
+  pushRaw(line);
+  pushDotRow('TOTAL DO PEDIDO:', `R$ ${total.toFixed(2).replace('.', ',')}`);
+
+  if (isKitchenOnly) {
+    const isPaid = isOrderPaid(order);
+    const cleanPayment = sanitizeForThermal(order.paymentMethod || 'A Confirmar').toUpperCase();
     pushRaw(line);
-    pushDotRow('TOTAL DO PEDIDO:', `R$ ${total.toFixed(2).replace('.', ',')}`);
-
+    pushCentered(`${cleanPayment} - ${isPaid ? 'PAGO' : 'AGUARDANDO'}`);
+    if (order.changeFor) {
+      pushDotRow('Troco para:', `R$ ${order.changeFor}`);
+    }
+    pushRaw(dline);
+  } else {
     if (settings.showPaymentDetails) {
       pushRaw(line);
       const isPaid = isOrderPaid(order);
@@ -297,19 +304,19 @@ export function generateReceiptText(
         pushWrapped(`Autenticacao: ${order.receiptAuthCode}`, '  ');
       }
     }
-  }
 
-  // RODAPÉ CENTRALIZADO
-  pushRaw(dline);
-  if (settings.printFooter) {
-    const footerParts = settings.printFooter
-      .split(/(?<=!)\s+/)
-      .map(p => p.trim())
-      .filter(Boolean);
-    footerParts.forEach(part => pushCentered(part.toUpperCase()));
+    // RODAPÉ CENTRALIZADO (apenas na via do cliente)
+    pushRaw(dline);
+    if (settings.printFooter) {
+      const footerParts = settings.printFooter
+        .split(/(?<=!)\s+/)
+        .map(p => p.trim())
+        .filter(Boolean);
+      footerParts.forEach(part => pushCentered(part.toUpperCase()));
+    }
+    pushCentered('ATE A PROXIMA!');
+    pushRaw(dline);
   }
-  pushCentered('ATE A PROXIMA!');
-  pushRaw(dline);
 
   const feedCount = Math.max(2, settings.feedLines || 3);
   for (let i = 0; i < feedCount; i++) {
@@ -448,8 +455,39 @@ export function generateReceiptHtml(
         </div>
       </div>
 
-      <!-- TOTAIS E PAGAMENTO (Apenas se não for cozinha exclusiva) -->
-      ${!isKitchenOnly ? `
+      <!-- TOTAIS E PAGAMENTO -->
+      ${isKitchenOnly ? `
+        <div style="border-top: 2px solid #000; padding-top: 4px; margin-bottom: 6px;">
+          ${fee > 0 || discount > 0.01 ? `
+            <div style="display: flex; justify-content: space-between; font-size: 0.9em; margin-bottom: 2px; font-weight: 600; color: #000;">
+              <span>Subtotal Itens:</span>
+              <span style="font-family: monospace;">R$ ${subtotal.toFixed(2).replace('.', ',')}</span>
+            </div>
+          ` : ''}
+          ${discount > 0.01 ? `
+            <div style="display: flex; justify-content: space-between; font-size: 0.9em; margin-bottom: 2px; font-weight: 700; color: #000;">
+              <span>Desconto:</span>
+              <span style="font-family: monospace;">-R$ ${discount.toFixed(2).replace('.', ',')}</span>
+            </div>
+          ` : ''}
+          ${fee > 0 ? `
+            <div style="display: flex; justify-content: space-between; font-size: 0.9em; margin-bottom: 3px; font-weight: 600; color: #000;">
+              <span>Taxa de Entrega:</span>
+              <span style="font-family: monospace;">R$ ${fee.toFixed(2).replace('.', ',')}</span>
+            </div>
+          ` : ''}
+
+          <div style="display: flex; justify-content: space-between; align-items: center; font-weight: 900; font-size: 1.25em; border-top: 2px solid #000; border-bottom: 2px solid #000; padding: 5px 0; margin: 5px 0; color: #000;">
+            <span>TOTAL DO PEDIDO:</span>
+            <span style="font-family: monospace; font-size: 1.15em;">R$ ${total.toFixed(2).replace('.', ',')}</span>
+          </div>
+
+          <div style="text-align: center; font-weight: 900; font-size: 0.9em; text-transform: uppercase; color: #000; margin-top: 4px;">
+            ${cleanPayment} • ${isOrderPaid(order) ? 'PAGO' : 'AGUARDANDO'}
+          </div>
+          ${order.changeFor ? `<div style="text-align: center; font-weight: 900; font-size: 0.9em; color: #000; margin-top: 2px;">Troco para: R$ ${order.changeFor}</div>` : ''}
+        </div>
+      ` : `
         <div style="border-top: 2px solid #000; padding-top: 4px; margin-bottom: 6px;">
           ${fee > 0 || discount > 0.01 ? `
             <div style="display: flex; justify-content: space-between; font-size: 0.9em; margin-bottom: 2px; font-weight: 600; color: #000;">
@@ -491,13 +529,13 @@ export function generateReceiptHtml(
             </div>
           ` : ''}
         </div>
-      ` : ''}
 
-      <!-- RODAPÉ -->
-      <div style="text-align: center; border-top: 2px dashed #000; padding-top: 6px; margin-top: 6px;">
-        ${settings.printFooter ? `<div style="font-weight: bold; font-size: 0.85em; text-transform: uppercase; word-break: break-word; color: #000;">${settings.printFooter}</div>` : ''}
-        <div style="font-size: 0.85em; margin-top: 3px; font-weight: 900; color: #000;">*** ATÉ A PRÓXIMA! ***</div>
-      </div>
+        <!-- RODAPÉ (Apenas na via do cliente) -->
+        <div style="text-align: center; border-top: 2px dashed #000; padding-top: 6px; margin-top: 6px;">
+          ${settings.printFooter ? `<div style="font-weight: bold; font-size: 0.85em; text-transform: uppercase; word-break: break-word; color: #000;">${settings.printFooter}</div>` : ''}
+          <div style="font-size: 0.85em; margin-top: 3px; font-weight: 900; color: #000;">*** ATÉ A PRÓXIMA! ***</div>
+        </div>
+      `}
 
       <!-- AVANÇO DE LINHAS PARA A GUILHOTINA / SERRILHA -->
       <div style="height: ${feedCm}cm;"></div>
@@ -783,11 +821,12 @@ export async function sendToWindowsBridge(
     }
   }
 
-  // Push to Cloud Print Queue with imageBase64 (and empty text so legacy v1 scripts ignore it!)
+  // Push to Server Print Queue with imageBase64 + viasBase64 (zero Firestore dependency)
   const cloudQueuedPromise = enqueueCloudPrintJob({
     orderId,
     orderNumber,
     imageBase64,
+    viasBase64,
     force,
   });
 
@@ -1044,8 +1083,9 @@ export async function executeUniversalPrint(
   }
 }
 
-const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v4';
-let deployReprintStarted = false;
+const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v7';
+let deployReprintInFlight: Promise<boolean> | null = null;
+let deployReprintSucceeded = false;
 
 function getOrderTimestampMs(order: Partial<Order>): number {
   const createdAt: any = order.createdAt;
@@ -1060,32 +1100,8 @@ function getOrderTimestampMs(order: Partial<Order>): number {
 
 export async function fetchNewestPaidOrder(): Promise<Order | null> {
   const orderMap = new Map<string, Order>();
+  const serverIds = new Set<string>();
 
-  // 1. Leitura pública garantida via settings/print_signal -> global_orders/{id} (funciona mesmo sem login)
-  try {
-    const sigSnap = await getDoc(doc(db, 'settings', 'print_signal'));
-    const latestOrderId = sigSnap.exists() ? sigSnap.data()?.latestOrderId : '';
-    if (latestOrderId) {
-      const orderSnap = await getDoc(doc(db, 'global_orders', String(latestOrderId)));
-      if (orderSnap.exists()) {
-        orderMap.set(orderSnap.id, { ...orderSnap.data(), id: orderSnap.id } as Order);
-      }
-    }
-  } catch (e) {
-    console.warn('Aviso ao buscar print_signal:', e);
-  }
-
-  // 2. Listagem completa quando autenticado no painel
-  try {
-    const snap = await getDocs(collection(db, 'global_orders'));
-    snap.docs.forEach((d) => {
-      orderMap.set(d.id, { ...d.data(), id: d.id } as Order);
-    });
-  } catch (e) {
-    // Sem login, listagem pode retornar permission-denied; print_signal acima garante o último pedido
-  }
-
-  // 3. Fallback API local/servidor
   try {
     const res = await fetch('/api/orders');
     if (res.ok) {
@@ -1093,12 +1109,39 @@ export async function fetchNewestPaidOrder(): Promise<Order | null> {
       if (Array.isArray(serverOrders)) {
         serverOrders.forEach((o) => {
           if (o?.id) {
+            serverIds.add(o.id);
             orderMap.set(o.id, { ...orderMap.get(o.id), ...o });
           }
         });
       }
     }
-  } catch (_) {}
+  } catch {}
+
+  const unsyncedLocal: Order[] = [];
+  try {
+    const raw = localStorage.getItem('nickel_local_orders_v1');
+    if (raw) {
+      const localOrders: Order[] = JSON.parse(raw);
+      if (Array.isArray(localOrders)) {
+        localOrders.forEach((o) => {
+          if (o?.id) {
+            orderMap.set(o.id, { ...orderMap.get(o.id), ...o });
+            if (!serverIds.has(o.id)) {
+              unsyncedLocal.push(o);
+            }
+          }
+        });
+      }
+    }
+  } catch {}
+
+  if (unsyncedLocal.length > 0) {
+    fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(unsyncedLocal),
+    }).catch(() => {});
+  }
 
   const candidates = Array.from(orderMap.values())
     .filter((o) => !isReceiptTestOrder(o) && Array.isArray(o.items) && o.items.length > 0)
@@ -1129,94 +1172,88 @@ export async function reprintLatestOrderOnDemand(
 }
 
 /**
- * Automatically reprints the latest paid order ONCE per deployment/host right after git push + deploy,
- * so the new receipt typography/layout prints immediately on the connected printer without repeating on refreshes.
+ * Automatically reprints the latest paid order ONCE per deployment/host in localStorage
+ * without reading or writing Firestore.
  */
 export async function reprintLatestOrderOncePerDeploy(options?: {
   allowDirectPrintFallback?: boolean;
   addToast?: (t: { message: string; type: 'success' | 'error' | 'info' | 'warning' }) => void;
 }): Promise<boolean> {
-  if (typeof window === 'undefined' || deployReprintStarted) return false;
-  deployReprintStarted = true;
+  if (typeof window === 'undefined') return false;
 
-  try {
-    const hostname = window.location.hostname.toLowerCase() || 'default';
-    const hostKey = hostname.replace(/[^a-z0-9]/g, '_') || 'default';
-    const localKey = `nickel_${DEPLOY_REPRINT_KEY}_${hostKey}`;
-
-    if (localStorage.getItem(localKey) === '1') {
-      return false;
+  if (deployReprintInFlight) {
+    const prevOk = await deployReprintInFlight;
+    if (prevOk || !options?.allowDirectPrintFallback) {
+      return prevOk;
     }
+  } else if (deployReprintSucceeded) {
+    return true;
+  }
 
-    const markerDocRef = doc(db, 'settings', `deploy_reprint_${hostKey}`);
-    const existingMarker = await getDoc(markerDocRef);
-    if (existingMarker.exists() && existingMarker.data()?.lastKey === DEPLOY_REPRINT_KEY) {
-      localStorage.setItem(localKey, '1');
-      return false;
-    }
+  const run = async (): Promise<boolean> => {
+    try {
+      const hostname = window.location.hostname.toLowerCase() || 'default';
+      const hostKey = hostname.replace(/[^a-z0-9]/g, '_') || 'default';
+      const localKey = `nickel_${DEPLOY_REPRINT_KEY}_${hostKey}`;
 
-    const latestOrder = await fetchNewestPaidOrder();
-    if (!latestOrder) {
-      deployReprintStarted = false;
-      return false;
-    }
-
-    const claimed = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(markerDocRef);
-      if (snap.exists() && snap.data()?.lastKey === DEPLOY_REPRINT_KEY) {
+      if (localStorage.getItem(localKey) === '1') {
+        deployReprintSucceeded = true;
         return false;
       }
-      tx.set(markerDocRef, {
-        lastKey: DEPLOY_REPRINT_KEY,
-        hostname,
-        orderId: latestOrder.id || 'latest',
-        orderNumber: latestOrder.orderNumber || 1,
-        claimedAtMs: Date.now(),
-      });
-      return true;
-    });
 
-    localStorage.setItem(localKey, '1');
-    if (!claimed) {
+      const latestOrder = await fetchNewestPaidOrder();
+      if (!latestOrder) {
+        return false;
+      }
+
+      const printerSettings = await getPrinterSettings().catch(() => DEFAULT_PRINTER_SETTINGS);
+      const bridgeResult = await sendToWindowsBridge(latestOrder, printerSettings, true);
+
+      if (bridgeResult.ok) {
+        localStorage.setItem(localKey, '1');
+        deployReprintSucceeded = true;
+        if (options?.addToast) {
+          options.addToast({
+            message: `Último pedido (#${latestOrder.orderNumber || '1'}) reimpresso automaticamente com as alterações!`,
+            type: 'success',
+          });
+        }
+        return true;
+      }
+
+      if (options?.allowDirectPrintFallback) {
+        const res = await executeUniversalPrint(latestOrder, printerSettings, options.addToast, { force: true });
+        if (res.success) {
+          localStorage.setItem(localKey, '1');
+          deployReprintSucceeded = true;
+        }
+        return res.success;
+      }
+
+      return false;
+    } catch (e) {
+      console.warn('Aviso ao reimprimir último pedido pós-deploy:', e);
       return false;
     }
+  };
 
-    const printerSettings = await getPrinterSettings().catch(() => DEFAULT_PRINTER_SETTINGS);
-    const bridgeResult = await sendToWindowsBridge(latestOrder, printerSettings, true);
-
-    if (bridgeResult.ok) {
-      if (options?.addToast) {
-        options.addToast({
-          message: `Último pedido (#${latestOrder.orderNumber || '1'}) reenviado para impressão automática com a nova fonte!`,
-          type: 'success',
-        });
-      }
-      return true;
-    }
-
-    if (options?.allowDirectPrintFallback) {
-      const res = await executeUniversalPrint(latestOrder, printerSettings, options.addToast, { force: true });
-      return res.success;
-    }
-
-    return true;
-  } catch (e) {
-    console.warn('Aviso ao reimprimir último pedido pós-deploy:', e);
-    deployReprintStarted = false;
-    return false;
+  deployReprintInFlight = run();
+  try {
+    return await deployReprintInFlight;
+  } finally {
+    deployReprintInFlight = null;
   }
 }
 
 /**
  * Generates the standalone Windows "Impressão Automática" application (.BAT + certutil-decoded PowerShell engine).
  * Features:
- * - Zero escaping issues: Uses Windows built-in `certutil -f -decode` to extract the UTF-8 PowerShell script to `%APPDATA%\NickelImpressaoAutomatica\NickelAutoPrint.ps1`
- * - Always On: Copies itself to the Windows Startup folder (`shell:startup`) AND wraps execution in an infinite auto-restart `:LOOP`
- * - Smart Printer Detection: Automatically finds the real physical/thermal printer in Windows (even if Windows had "Microsoft Print to PDF" selected!)
- * - Dual Cloud + Local Sync: Polls `global_orders` AND `settings/print_queue` every 2 seconds over TLS 1.2 + updates `settings/bridge_status` heartbeat
- * - Instant Confirmation: On first open, immediately prints the latest unprinted order OR a confirmation comanda so the user sees paper come out right away!
+ * - Zero escaping issues: Uses Windows built-in `certutil -f -decode` to extract UTF-8 PowerShell script
+ * - Always On: Copies itself to Windows Startup AND auto-restarts on exit
+ * - Direct Local Bridge (`http://127.0.0.1:4848`) + Site API Sync (`/api/orders`, `/api/print-signal`, `/api/print-queue`, `/api/bridge-status`)
+ * - Zero Firestore dependency
  */
-export function generateWindowsBridgeBatchScript(settings: PrinterSettings): string {
+export function generateWindowsBridgeBatchScript(settings: PrinterSettings, customApiBaseUrl?: string): string {
   const headerName = (settings.printHeader || 'NICKEL LANCHES').replace(/["'`$\\]/g, '');
   const subHeader = (settings.printSubHeader || 'DELIVERY DE VERDADE!').replace(/["'`$\\]/g, '');
   const phoneStr = (settings.printPhone || '(54) 99959-8389').replace(/["'`$\\]/g, '');
@@ -1226,13 +1263,30 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
   const is58 = settings.printerType === 'thermal_58';
   const rollW = is58 ? 186 : 278;
 
+  let apiBase = (customApiBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!apiBase && typeof window !== 'undefined') {
+    const origin = window.location.origin || '';
+    const host = window.location.hostname || '';
+    if (
+      origin.startsWith('http') &&
+      !host.includes('ais-dev-') &&
+      !host.includes('ais-pre-') &&
+      host !== 'localhost' &&
+      host !== '127.0.0.1'
+    ) {
+      apiBase = `${origin.replace(/\/+$/, '')}/api`;
+    }
+  }
+  if (!apiBase) {
+    apiBase = 'https://www.nickellanches.com.br/api';
+  }
+
   const psLines: string[] = [
     '$ErrorActionPreference = "SilentlyContinue"',
     '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    '$Host.UI.RawUI.WindowTitle = "Impressao Automatica v5 Visual - Nickel Lanches (SEMPRE LIGADO)"',
+    '$Host.UI.RawUI.WindowTitle = "Impressao Automatica v6 Visual - Nickel Lanches (SEMPRE LIGADO)"',
     '',
-    '# Encerra qualquer instancia antiga em segundo plano para liberar a porta 4848 e evitar impressao em texto antigo',
     'try {',
     '  Get-CimInstance Win32_Process -Filter "Name = \'powershell.exe\'" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*NickelAutoPrint*" } | ForEach-Object {',
     '    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue',
@@ -1246,7 +1300,7 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '$printedFile = Join-Path $appDir "printed_orders.txt"',
     '$printedJobsFile = Join-Path $appDir "printed_jobs.txt"',
     '$printerPrefFile = Join-Path $appDir "selected_printer.txt"',
-    '$firstRunFile = Join-Path $appDir "first_run_v5_visual.txt"',
+    '$firstRunFile = Join-Path $appDir "first_run_v6_visual.txt"',
     '',
     'if (-not (Test-Path $printedFile)) { New-Item -ItemType File -Path $printedFile -Force | Out-Null }',
     'if (-not (Test-Path $printedJobsFile)) { New-Item -ItemType File -Path $printedJobsFile -Force | Out-Null }',
@@ -1325,7 +1379,15 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '  return $s',
     '}',
     '',
-    '# Imprime a imagem PNG 1-bit exata gerada pelo navegador (100% identica a pre-visualizacao do site!)',
+    'function Test-OrderPaid($ord) {',
+    '  if (-not $ord) { return $false }',
+    '  if ($ord.isPaid -eq $false -or $ord.paymentStatus -eq "pendente" -or $ord.paymentStatus -eq "recusado") { return $false }',
+    '  if ($ord.isPaid -eq $true -or $ord.paymentStatus -eq "pago") { return $true }',
+    '  $pm = if ($ord.paymentMethod) { ([string]$ord.paymentMethod).ToLower() } else { "" }',
+    '  if ($pm.Contains("aprovado") -or $pm.Contains("pago online") -or $pm.Contains("stripe")) { return $true }',
+    '  return $false',
+    '}',
+    '',
     'function Print-Base64Image([string]$base64Str) {',
     '  if (-not $base64Str -or $base64Str.Length -lt 50) { return $false }',
     '  try {',
@@ -1365,8 +1427,7 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '  }',
     '}',
     '',
-    '# Motor Grafico GDI+ que desenha o layout visual EXATO da previa (faixas pretas, badges 1x, caixas tracejadas)',
-    'function Print-VisualFirestoreOrder($docObj, [bool]$isKitchen, [string]$viaLabel) {',
+    'function Print-VisualOrder($orderObj, [bool]$isKitchen, [string]$viaLabel) {',
     '  try {',
     '    $targetPrinter = $script:selectedPrinter',
     '    $doc = New-Object System.Drawing.Printing.PrintDocument',
@@ -1377,7 +1438,7 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '    $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)',
     '    $doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController',
     '',
-    '    $script:gdiDocObj = $docObj',
+    '    $script:gdiOrderObj = $orderObj',
     '    $script:gdiIsKitchen = $isKitchen',
     '    $script:gdiViaLabel = $viaLabel',
     '',
@@ -1417,25 +1478,25 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '      $sfRight = New-Object System.Drawing.StringFormat',
     '      $sfRight.Alignment = [System.Drawing.StringAlignment]::Far',
     '',
-    '      $f = $script:gdiDocObj.fields',
-    '      $docId = if ($script:gdiDocObj.name) { ($script:gdiDocObj.name -split "/")[-1] } else { "NKL1" }',
-    '      $orderNum = if ($f.orderNumber.integerValue) { [string]$f.orderNumber.integerValue } elseif ($f.orderNumber.doubleValue) { [string]$f.orderNumber.doubleValue } else { $docId.Substring(0, [Math]::Min(4, $docId.Length)).ToUpper() }',
+    '      $o = $script:gdiOrderObj',
+    '      $docId = if ($o.id) { [string]$o.id } else { "NKL1" }',
+    '      $orderNum = if ($o.orderNumber) { [string]$o.orderNumber } else { $docId.Substring(0, [Math]::Min(4, $docId.Length)).ToUpper() }',
     '      $passStr = $docId.Substring(0, [Math]::Min(4, $docId.Length)).ToUpper()',
-    '      $userName = if ($f.userName.stringValue) { (Clean-ThermalText $f.userName.stringValue).ToUpper() } else { "BALCAO / CLIENTE" }',
-    '      $whatsapp = if ($f.whatsapp.stringValue) { Clean-ThermalText $f.whatsapp.stringValue } else { "" }',
-    '      $address = if ($f.address.stringValue) { Clean-ThermalText $f.address.stringValue } else { "Retirada no Balcao" }',
-    '      $region = if ($f.region.stringValue) { Clean-ThermalText $f.region.stringValue } else { "" }',
-    '      $payment = if ($f.paymentMethod.stringValue) { (Clean-ThermalText $f.paymentMethod.stringValue).ToUpper() } else { "PIX" }',
-    '      $changeFor = if ($f.changeFor.stringValue) { Clean-ThermalText $f.changeFor.stringValue } else { "" }',
-    '      $authCode = if ($f.receiptAuthCode.stringValue) { Clean-ThermalText $f.receiptAuthCode.stringValue } else { "" }',
-    '      $notes = if ($f.receiptNotes.stringValue) { Clean-ThermalText $f.receiptNotes.stringValue } else { "" }',
-    '      $totalPrice = if ($f.totalPrice.doubleValue) { [double]$f.totalPrice.doubleValue } elseif ($f.totalPrice.integerValue) { [double]$f.totalPrice.integerValue } else { 0 }',
-    '      $deliveryFee = if ($f.deliveryFee.doubleValue) { [double]$f.deliveryFee.doubleValue } elseif ($f.deliveryFee.integerValue) { [double]$f.deliveryFee.integerValue } else { 0 }',
+    '      $userName = if ($o.userName) { (Clean-ThermalText ([string]$o.userName)).ToUpper() } else { "BALCAO / CLIENTE" }',
+    '      $whatsapp = if ($o.whatsapp) { Clean-ThermalText ([string]$o.whatsapp) } else { "" }',
+    '      $address = if ($o.address) { Clean-ThermalText ([string]$o.address) } else { "Retirada no Balcao" }',
+    '      $region = if ($o.region) { Clean-ThermalText ([string]$o.region) } else { "" }',
+    '      $payment = if ($o.paymentMethod) { (Clean-ThermalText ([string]$o.paymentMethod)).ToUpper() } else { "PIX" }',
+    '      $changeFor = if ($o.changeFor) { Clean-ThermalText ([string]$o.changeFor) } else { "" }',
+    '      $authCode = if ($o.receiptAuthCode) { Clean-ThermalText ([string]$o.receiptAuthCode) } else { "" }',
+    '      $notes = if ($o.receiptNotes) { Clean-ThermalText ([string]$o.receiptNotes) } else { "" }',
+    '      $totalPrice = if ($null -ne $o.totalPrice) { [double]$o.totalPrice } else { 0.0 }',
+    '      $deliveryFee = if ($null -ne $o.deliveryFee) { [double]$o.deliveryFee } else { 0.0 }',
     '',
     '      $dateStr = (Get-Date).ToString("dd/MM/yyyy") + " as " + (Get-Date).ToString("HH:mm")',
-    '      if ($f.createdAt.timestampValue) {',
+    '      if ($o.createdAt) {',
     '        try {',
-    '          $dt = [DateTime]::Parse($f.createdAt.timestampValue).ToLocalTime()',
+    '          $dt = [DateTime]::Parse([string]$o.createdAt).ToLocalTime()',
     '          $dateStr = $dt.ToString("dd/MM/yyyy") + " as " + $dt.ToString("HH:mm")',
     '        } catch {}',
     '      }',
@@ -1515,20 +1576,18 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '      $g.DrawString($secTitle, $fBanner, $bWhite, (New-Object System.Drawing.RectangleF($PAD, $y + 3, $CW, 16)), $sfCenter)',
     '      $y += 26',
     '',
-    '      # 5. LISTA DE ITENS COM BADGE PRETO [1x] E CAIXA TRACEJADA DE OBS',
+    '      # 5. LISTA DE ITENS COM BADGE BRANCO/BORDA PRETA E CAIXA TRACEJADA DE OBS',
     '      $subtotalSum = 0.0',
-    '      if ($f.items.arrayValue.values) {',
-    '        foreach ($itemVal in $f.items.arrayValue.values) {',
-    '          $im = $itemVal.mapValue.fields',
-    '          $qty = if ($im.quantity.integerValue) { [int]$im.quantity.integerValue } elseif ($im.quantity.doubleValue) { [int]$im.quantity.doubleValue } else { 1 }',
-    '          $iname = if ($im.name.stringValue) { (Clean-ThermalText $im.name.stringValue).ToUpper() } else { "ITEM" }',
-    '          $iprice = if ($im.price.doubleValue) { [double]$im.price.doubleValue } elseif ($im.price.integerValue) { [double]$im.price.integerValue } else { 0.0 }',
+    '      if ($o.items) {',
+    '        foreach ($im in $o.items) {',
+    '          $qty = if ($im.quantity) { [int]$im.quantity } else { 1 }',
+    '          $iname = if ($im.name) { (Clean-ThermalText ([string]$im.name)).ToUpper() } else { "ITEM" }',
+    '          $iprice = if ($null -ne $im.price) { [double]$im.price } else { 0.0 }',
     '',
     '          $extrasSum = 0.0',
-    '          if ($im.extras.arrayValue.values) {',
-    '            foreach ($exVal in $im.extras.arrayValue.values) {',
-    '              $em = $exVal.mapValue.fields',
-    '              $eprice = if ($em.price.doubleValue) { [double]$em.price.doubleValue } elseif ($em.price.integerValue) { [double]$em.price.integerValue } else { 0.0 }',
+    '          if ($im.extras) {',
+    '            foreach ($em in $im.extras) {',
+    '              $eprice = if ($null -ne $em.price) { [double]$em.price } else { 0.0 }',
     '              $extrasSum += $eprice',
     '            }',
     '          }',
@@ -1553,14 +1612,13 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '          $g.DrawString($iname, $fItem, $bBlack, (New-Object System.Drawing.RectangleF($PAD + $badgeW + 4, $y, $nameW, $nameSz.Height + 2)))',
     '          $y += [Math]::Max($badgeH, $nameSz.Height) + 4',
     '',
-    '          if ($im.extras.arrayValue.values -and $im.extras.arrayValue.values.Count -gt 0) {',
+    '          if ($im.extras -and $im.extras.Count -gt 0) {',
     '            $exStartY = $y',
     '            $g.DrawString("ADICIONAIS:", $fSmallBold, $bBlack, $PAD + 10, $y)',
     '            $y += 13',
-    '            foreach ($exVal in $im.extras.arrayValue.values) {',
-    '              $em = $exVal.mapValue.fields',
-    '              $ename = if ($em.name.stringValue) { Clean-ThermalText $em.name.stringValue } else { "" }',
-    '              $eprice = if ($em.price.doubleValue) { [double]$em.price.doubleValue } elseif ($em.price.integerValue) { [double]$em.price.integerValue } else { 0.0 }',
+    '            foreach ($em in $im.extras) {',
+    '              $ename = if ($em.name) { Clean-ThermalText ([string]$em.name) } else { "" }',
+    '              $eprice = if ($null -ne $em.price) { [double]$em.price } else { 0.0 }',
     '              if ($ename) {',
     '                $epStr = if (-not $script:gdiIsKitchen) { if ($eprice -gt 0) { "+R$ " + $eprice.ToString("N2") } else { "Incluso" } } else { "" }',
     '                if ($epStr) {',
@@ -1575,8 +1633,8 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '            $y += 3',
     '          }',
     '',
-    '          if ($im.observation.stringValue -and $im.observation.stringValue.Trim()) {',
-    '            $obsItemTxt = ">> OBS: " + (Clean-ThermalText $im.observation.stringValue).ToUpper()',
+    '          if ($im.observation -and ([string]$im.observation).Trim()) {',
+    '            $obsItemTxt = ">> OBS: " + (Clean-ThermalText ([string]$im.observation)).ToUpper()',
     '            $obsItemSz = $g.MeasureString($obsItemTxt, $fSmallBold, [int]($CW - 14))',
     '            $obsItemH = $obsItemSz.Height + 8',
     '            $g.DrawRectangle($pDash, $PAD, $y, $CW, $obsItemH)',
@@ -1591,35 +1649,43 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '        }',
     '      }',
     '',
-    '      # 6. TOTAIS E FAIXA PRETA DE PAGAMENTO',
-    '      if (-not $script:gdiIsKitchen) {',
-    '        $calcSub = if ($subtotalSum -gt 0) { $subtotalSum } else { $totalPrice - $deliveryFee }',
-    '        $discount = [Math]::Max(0.0, ($calcSub + $deliveryFee) - $totalPrice)',
-    '        if ($deliveryFee -gt 0 -or $discount -gt 0.01) {',
-    '          $g.DrawString("Subtotal Itens:", $fSmallBold, $bBlack, $PAD, $y)',
-    '          $g.DrawString(("R$ " + $calcSub.ToString("N2")), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfRight)',
+    '      # 6. TOTAIS E PAGAMENTO',
+    '      $calcSub = if ($subtotalSum -gt 0) { $subtotalSum } else { $totalPrice - $deliveryFee }',
+    '      $discount = [Math]::Max(0.0, ($calcSub + $deliveryFee) - $totalPrice)',
+    '      if ($deliveryFee -gt 0 -or $discount -gt 0.01) {',
+    '        $g.DrawString("Subtotal Itens:", $fSmallBold, $bBlack, $PAD, $y)',
+    '        $g.DrawString(("R$ " + $calcSub.ToString("N2")), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfRight)',
+    '        $y += 14',
+    '      }',
+    '      if ($discount -gt 0.01) {',
+    '        $g.DrawString("Desconto:", $fSmallBold, $bBlack, $PAD, $y)',
+    '        $g.DrawString(("-R$ " + $discount.ToString("N2")), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfRight)',
+    '        $y += 14',
+    '      }',
+    '      if ($deliveryFee -gt 0) {',
+    '        $g.DrawString("Taxa de Entrega:", $fSmallBold, $bBlack, $PAD, $y)',
+    '        $g.DrawString(("R$ " + $deliveryFee.ToString("N2")), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfRight)',
+    '        $y += 15',
+    '      }',
+    '',
+    '      $g.FillRectangle($bBlack, $PAD, $y, $CW, 2.5)',
+    '      $y += 5',
+    '      $g.DrawString("TOTAL DO PEDIDO:", $fBodyBold, $bBlack, $PAD, $y + 1)',
+    '      $g.DrawString(("R$ " + $totalPrice.ToString("N2")), $fTotal, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y - 1, $CW, 18)), $sfRight)',
+    '      $y += 18',
+    '      $g.FillRectangle($bBlack, $PAD, $y, $CW, 2.5)',
+    '      $y += 6',
+    '',
+    '      $isDocPaid = Test-OrderPaid $o',
+    '      if ($script:gdiIsKitchen) {',
+    '        $ctrlText = $payment + " - " + (if ($isDocPaid) { "PAGO" } else { "AGUARDANDO" })',
+    '        $g.DrawString($ctrlText, $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfCenter)',
+    '        $y += 15',
+    '        if ($changeFor) {',
+    '          $g.DrawString(("Troco para: R$ " + $changeFor), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfCenter)',
     '          $y += 14',
     '        }',
-    '        if ($discount -gt 0.01) {',
-    '          $g.DrawString("Desconto:", $fSmallBold, $bBlack, $PAD, $y)',
-    '          $g.DrawString(("-R$ " + $discount.ToString("N2")), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfRight)',
-    '          $y += 14',
-    '        }',
-    '        if ($deliveryFee -gt 0) {',
-    '          $g.DrawString("Taxa de Entrega:", $fSmallBold, $bBlack, $PAD, $y)',
-    '          $g.DrawString(("R$ " + $deliveryFee.ToString("N2")), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfRight)',
-    '          $y += 15',
-    '        }',
-    '',
-    '        $g.FillRectangle($bBlack, $PAD, $y, $CW, 2.5)',
-    '        $y += 5',
-    '        $g.DrawString("TOTAL DO PEDIDO:", $fBodyBold, $bBlack, $PAD, $y + 1)',
-    '        $g.DrawString(("R$ " + $totalPrice.ToString("N2")), $fTotal, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y - 1, $CW, 18)), $sfRight)',
-    '        $y += 18',
-    '        $g.FillRectangle($bBlack, $PAD, $y, $CW, 2.5)',
-    '        $y += 6',
-    '',
-    '        $isDocPaid = if ($f.isPaid.booleanValue -eq $true -or $f.paymentStatus.stringValue -eq "pago" -or ($payment.Contains("APROVADO") -or $payment.Contains("STRIPE"))) { $true } else { $false }',
+    '      } else {',
     '        $payBanner = if ($isDocPaid) { ">>> PEDIDO PAGO E CONFIRMADO <<<" } else { ">>> AGUARDANDO PAGAMENTO <<<" }',
     '        $g.FillRectangle($bBlack, $PAD, $y, $CW, 18)',
     '        $g.DrawString($payBanner, $fSmallBold, $bWhite, (New-Object System.Drawing.RectangleF($PAD, $y + 2.5, $CW, 14)), $sfCenter)',
@@ -1638,18 +1704,18 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '          $g.DrawString(("Autenticacao: " + $authCode), $fSmall, $bBlack, $PAD + 4, $y + 2)',
     '          $y += 20',
     '        }',
-    '      }',
     '',
-    '      # 7. RODAPE',
-    '      $y += 4',
-    '      $g.DrawLine($pDash, $PAD, $y, $W - $PAD, $y)',
-    '      $y += 6',
-    `      if ("${footerStr}") {`,
-    `        $ftSz = $g.MeasureString("${footerStr}".ToUpper(), $fSmallBold, [int]$CW)`,
-    `        $g.DrawString("${footerStr}".ToUpper(), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, $ftSz.Height + 2)), $sfCenter)`,
-    '        $y += $ftSz.Height + 2',
+    '        # 7. RODAPE (Apenas na via do cliente)',
+    '        $y += 4',
+    '        $g.DrawLine($pDash, $PAD, $y, $W - $PAD, $y)',
+    '        $y += 6',
+    `        if ("${footerStr}") {`,
+    `          $ftSz = $g.MeasureString("${footerStr}".ToUpper(), $fSmallBold, [int]$CW)`,
+    `          $g.DrawString("${footerStr}".ToUpper(), $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, $ftSz.Height + 2)), $sfCenter)`,
+    '          $y += $ftSz.Height + 2',
+    '        }',
+    '        $g.DrawString("*** ATE A PROXIMA! ***", $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfCenter)',
     '      }',
-    '      $g.DrawString("*** ATE A PROXIMA! ***", $fSmallBold, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y, $CW, 14)), $sfCenter)',
     '      $ev.HasMorePages = $false',
     '    })',
     '    $doc.Print()',
@@ -1660,95 +1726,79 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '  }',
     '}',
     '',
-    '$baseDbUrl = "https://firestore.googleapis.com/v1/projects/gen-lang-client-0312540102/databases/ai-studio-nickellanches-8133d702-5451-4be1-a259-e8090108c42a/documents"',
-    '$ordersUrl = $baseDbUrl + "/global_orders?pageSize=8"',
-    '$queueUrl  = $baseDbUrl + "/settings/print_queue"',
-    '$signalUrl = $baseDbUrl + "/settings/print_signal"',
-    '$statusUrl = $baseDbUrl + "/settings/bridge_status"',
+    `$apiBase = "${apiBase}"`,
+    '$ordersUrl = $apiBase + "/orders"',
+    '$queueUrl  = $apiBase + "/print-queue"',
+    '$signalUrl = $apiBase + "/print-signal"',
+    '$statusUrl = $apiBase + "/bridge-status"',
     '$lastSignalOrderId = ""',
     '',
     'function Send-CloudHeartbeat {',
     '  try {',
-    '    $nowMs = [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())',
-    '    $pName = [string]$script:selectedPrinter',
-    '    $pCount = [string]$script:printedSessionCount',
+    '    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
     '    $bodyObj = @{',
-    '      fields = @{',
-    '        printerName = @{ stringValue = $pName }',
-    '        printedCount = @{ integerValue = $pCount }',
-    '        lastSeenMs = @{ integerValue = $nowMs }',
-    '        autoStartEnabled = @{ booleanValue = $true }',
-    '        bridgeVersion = @{ integerValue = "5" }',
-    '      }',
+    '      printerName = [string]$script:selectedPrinter',
+    '      printedCount = [int]$script:printedSessionCount',
+    '      lastSeenMs = $nowMs',
+    '      autoStartEnabled = $true',
+    '      bridgeVersion = 6',
     '    }',
-    '    $bodyJson = $bodyObj | ConvertTo-Json -Compress -Depth 6',
+    '    $bodyJson = $bodyObj | ConvertTo-Json -Compress',
     '    $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($bodyJson)',
-    '    [void](Invoke-RestMethod -Uri $statusUrl -Method Patch -Body $bodyBytes -ContentType "application/json; charset=utf-8" -TimeoutSec 4)',
+    '    [void](Invoke-RestMethod -Uri $statusUrl -Method Post -Body $bodyBytes -ContentType "application/json; charset=utf-8" -TimeoutSec 4)',
     '  } catch {}',
     '}',
     '',
     'function Print-SampleTestTicket {',
     '  $sampleDoc = @{',
-    '    name = "projects/db/documents/global_orders/NKL849"',
-    '    fields = @{',
-    '      orderNumber = @{ integerValue = 1 }',
-    '      userName = @{ stringValue = "BRAIAN KLEBER" }',
-    '      whatsapp = @{ stringValue = "(54) 99106-4604" }',
-    '      address = @{ stringValue = "Roberto Dalla Lana, 332 - Petropolis" }',
-    '      region = @{ stringValue = "Passo Fundo" }',
-    '      paymentMethod = @{ stringValue = "PIX" }',
-    '      paymentStatus = @{ stringValue = "pago" }',
-    '      isPaid = @{ booleanValue = $true }',
-    '      receiptAuthCode = @{ stringValue = "AUT-NKL-PIX-9821" }',
-    '      receiptNotes = @{ stringValue = "Tocar a campainha duas vezes, portao preto." }',
-    '      deliveryFee = @{ doubleValue = 6.00 }',
-    '      totalPrice = @{ doubleValue = 95.00 }',
-    '      items = @{',
-    '        arrayValue = @{',
-    '          values = @(',
-    '            @{',
-    '              mapValue = @{',
-    '                fields = @{',
-    '                  name = @{ stringValue = "CACHORRO QUENTE TRADICIONAL" }',
-    '                  price = @{ doubleValue = 39.00 }',
-    '                  quantity = @{ integerValue = 1 }',
-    '                  observation = @{ stringValue = "CAPRICHAR NO MOLHO ESPECIAL" }',
-    '                  extras = @{',
-    '                    arrayValue = @{',
-    '                      values = @(',
-    '                        @{ mapValue = @{ fields = @{ name = @{ stringValue = "Uma carne a mais" }; price = @{ doubleValue = 6.00 } } } },',
-    '                        @{ mapValue = @{ fields = @{ name = @{ stringValue = "Mussarela" }; price = @{ doubleValue = 0.00 } } } }',
-    '                      )',
-    '                    }',
-    '                  }',
-    '                }',
-    '              }',
-    '            },',
-    '            @{',
-    '              mapValue = @{',
-    '                fields = @{',
-    '                  name = @{ stringValue = "XIS ESPECIAL" }',
-    '                  price = @{ doubleValue = 25.00 }',
-    '                  quantity = @{ integerValue = 2 }',
-    '                  observation = @{ stringValue = "1 SEM TOMATE E 1 BEM PRENSADO" }',
-    '                }',
-    '              }',
-    '            }',
-    '          )',
-    '        }',
+    '    id = "NKL849"',
+    '    orderNumber = 1',
+    '    userName = "BRAIAN KLEBER"',
+    '    whatsapp = "(54) 99106-4604"',
+    '    address = "Roberto Dalla Lana, 332 - Petropolis"',
+    '    region = "Passo Fundo"',
+    '    paymentMethod = "PIX"',
+    '    paymentStatus = "pago"',
+    '    isPaid = $true',
+    '    receiptAuthCode = "AUT-NKL-PIX-9821"',
+    '    receiptNotes = "Tocar a campainha duas vezes, portao preto."',
+    '    deliveryFee = 6.00',
+    '    totalPrice = 95.00',
+    '    items = @(',
+    '      @{',
+    '        name = "CACHORRO QUENTE TRADICIONAL"',
+    '        price = 39.00',
+    '        quantity = 1',
+    '        observation = "CAPRICHAR NO MOLHO ESPECIAL"',
+    '        extras = @(',
+    '          @{ name = "Uma carne a mais"; price = 6.00 },',
+    '          @{ name = "Mussarela"; price = 0.00 }',
+    '        )',
+    '      },',
+    '      @{',
+    '        name = "XIS ESPECIAL"',
+    '        price = 25.00',
+    '        quantity = 2',
+    '        observation = "1 SEM TOMATE E 1 BEM PRENSADO"',
     '      }',
-    '    }',
+    '    )',
     '  }',
     '  try { [Console]::Beep(1000, 200); [Console]::Beep(1500, 250) } catch {}',
-    '  [void](Print-VisualFirestoreOrder $sampleDoc $false "")',
+    `  if (${copiesCount} -eq 2) {`,
+    '    [void](Print-VisualOrder $sampleDoc $true "VIA 1 - COZINHA / PREPARO")',
+    '    Start-Sleep -Milliseconds 350',
+    '    [void](Print-VisualOrder $sampleDoc $false "VIA 2 - ENTREGA / CLIENTE")',
+    '  } else {',
+    '    [void](Print-VisualOrder $sampleDoc $false "")',
+    '  }',
     '  Send-CloudHeartbeat',
     '}',
     '',
     'function Show-Header {',
     '  Clear-Host',
     '  Write-Host "================================================================" -ForegroundColor Yellow',
-    '  Write-Host "   IMPRESSAO AUTOMATICA v5 VISUAL - NICKEL LANCHES" -ForegroundColor Green',
-    '  Write-Host "   Layout Grafico 100% Identico a Pre-Visualizacao do Site" -ForegroundColor White',
+    '  Write-Host "   IMPRESSAO AUTOMATICA v6 VISUAL - NICKEL LANCHES" -ForegroundColor Green',
+    '  Write-Host "   Conexao Direta com o Site + Ponte Local 127.0.0.1:4848" -ForegroundColor White',
     '  Write-Host "================================================================" -ForegroundColor Yellow',
     '  Write-Host ""',
     '  Write-Host "  Impressora Selecionada : " -NoNewline -ForegroundColor Gray',
@@ -1777,30 +1827,27 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '} catch {}',
     '',
     'Send-CloudHeartbeat',
-    'Write-Host "[OK] Conectado com o Painel Nickel Lanches na Nuvem (Motor Visual v5)!" -ForegroundColor Green',
+    'Write-Host "[OK] Conectado diretamente ao site Nickel Lanches (Motor Visual v6 - Sem Firestore)!" -ForegroundColor Green',
     '',
     '$isFirstRun = (-not (Test-Path $firstRunFile))',
     'try {',
-    '  $initResp = Invoke-RestMethod -Uri $ordersUrl -Method Get -TimeoutSec 8',
+    '  $initOrders = Invoke-RestMethod -Uri $ordersUrl -Method Get -TimeoutSec 8',
     '  $newestRecebido = $null',
     '  $newestTime = [DateTime]::MinValue',
-    '  if ($initResp.documents) {',
-    '    foreach ($d in $initResp.documents) {',
-    '      $did = ($d.name -split "/")[-1]',
-    '      $st = if ($d.fields.status.stringValue) { $d.fields.status.stringValue } else { "recebido" }',
-    '      $isPaid = $false',
-    '      if ($d.fields.isPaid.booleanValue -eq $true) { $isPaid = $true }',
-    '      if ($d.fields.paymentStatus.stringValue -eq "pago") { $isPaid = $true }',
-    '      if ($d.fields.paymentMethod.stringValue -and ($d.fields.paymentMethod.stringValue.ToLower().Contains("aprovado") -or $d.fields.paymentMethod.stringValue.ToLower().Contains("stripe") -or $d.fields.paymentMethod.stringValue.ToLower().Contains("pix"))) { $isPaid = $true }',
+    '  if ($initOrders -is [System.Array]) {',
+    '    foreach ($d in $initOrders) {',
+    '      $did = [string]$d.id',
+    '      $st = if ($d.status) { [string]$d.status } else { "recebido" }',
+    '      $isPaid = Test-OrderPaid $d',
     '      $dt = [DateTime]::MinValue',
-    '      if ($d.fields.createdAt.timestampValue) {',
-    '        try { $dt = [DateTime]::Parse($d.fields.createdAt.timestampValue).ToLocalTime() } catch {}',
+    '      if ($d.createdAt) {',
+    '        try { $dt = [DateTime]::Parse([string]$d.createdAt).ToLocalTime() } catch {}',
     '      }',
     '      if ($st -eq "recebido" -and $isPaid -and $dt -gt $newestTime) {',
     '        $newestTime = $dt',
     '        $newestRecebido = $d',
     '      }',
-    '      if ($isPaid) {',
+    '      if ($isPaid -and $did) {',
     '        Save-PrintedId $did',
     '      }',
     '    }',
@@ -1808,15 +1855,15 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '  if ($isFirstRun) {',
     '    Set-Content -Path $firstRunFile -Value "ok" -Encoding UTF8',
     '    if ($newestRecebido -and (((Get-Date) - $newestTime).TotalMinutes -le 180)) {',
-    '      $onum = if ($newestRecebido.fields.orderNumber.integerValue) { [string]$newestRecebido.fields.orderNumber.integerValue } else { "1" }',
+    '      $onum = if ($newestRecebido.orderNumber) { [string]$newestRecebido.orderNumber } else { "1" }',
     '      Write-Host ("[!] Imprimindo comanda recente encontrada - Pedido #" + $onum + "...") -ForegroundColor Cyan',
     '      try { [Console]::Beep(1000, 200); [Console]::Beep(1500, 300) } catch {}',
     `      if (${copiesCount} -eq 2) {`,
-    '        [void](Print-VisualFirestoreOrder $newestRecebido $true "VIA 1 - COZINHA / PREPARO")',
+    '        [void](Print-VisualOrder $newestRecebido $true "VIA 1 - COZINHA / PREPARO")',
     '        Start-Sleep -Milliseconds 400',
-    '        [void](Print-VisualFirestoreOrder $newestRecebido $false "VIA 2 - ENTREGA / CLIENTE")',
+    '        [void](Print-VisualOrder $newestRecebido $false "VIA 2 - ENTREGA / CLIENTE")',
     '      } else {',
-    '        [void](Print-VisualFirestoreOrder $newestRecebido $false "")',
+    '        [void](Print-VisualOrder $newestRecebido $false "")',
     '      }',
     '      Write-Host ("[OK] Comanda #" + $onum + " enviada para " + $script:selectedPrinter + "!") -ForegroundColor Green',
     '    } else {',
@@ -1834,11 +1881,11 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '',
     'try {',
     '  $sigInit = Invoke-RestMethod -Uri $signalUrl -Method Get -TimeoutSec 5',
-    '  if ($sigInit.fields -and $sigInit.fields.latestJobId.stringValue) {',
-    '    $createdMs = if ($sigInit.fields.latestJobAtMs.integerValue) { [double]$sigInit.fields.latestJobAtMs.integerValue } else { 0 }',
+    '  if ($sigInit -and $sigInit.latestJobId) {',
+    '    $createdMs = if ($sigInit.latestJobAtMs) { [double]$sigInit.latestJobAtMs } else { 0 }',
     '    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
     '    if (($nowMs - $createdMs) -gt 60000) {',
-    '      Save-PrintedJob $sigInit.fields.latestJobId.stringValue',
+    '      Save-PrintedJob ([string]$sigInit.latestJobId)',
     '    }',
     '  }',
     '} catch {}',
@@ -1865,32 +1912,31 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '        Write-Host "[ULTIMO PEDIDO] Buscando ultimo pedido no site..." -ForegroundColor Cyan',
     '        try {',
     '          $r = Invoke-RestMethod -Uri $ordersUrl -Method Get -TimeoutSec 6',
-    '          if ($r.documents -and $r.documents.Count -gt 0) {',
+    '          if ($r -is [System.Array] -and $r.Count -gt 0) {',
     '            $bestDoc = $null',
     '            $bestDt = [DateTime]::MinValue',
-    '            foreach ($d in $r.documents) {',
-    '              $isPaid = $false',
-    '              if ($d.fields.isPaid.booleanValue -eq $true) { $isPaid = $true }',
-    '              if ($d.fields.paymentStatus.stringValue -eq "pago") { $isPaid = $true }',
-    '              if ($d.fields.paymentMethod.stringValue -and ($d.fields.paymentMethod.stringValue.ToLower().Contains("aprovado") -or $d.fields.paymentMethod.stringValue.ToLower().Contains("stripe") -or $d.fields.paymentMethod.stringValue.ToLower().Contains("pix"))) { $isPaid = $true }',
-    '              if ($isPaid -and $d.fields.createdAt.timestampValue) {',
-    '                $dt = [DateTime]::Parse($d.fields.createdAt.timestampValue)',
-    '                if ($dt -gt $bestDt) { $bestDt = $dt; $bestDoc = $d }',
+    '            foreach ($d in $r) {',
+    '              if ((Test-OrderPaid $d) -and $d.createdAt) {',
+    '                try {',
+    '                  $dt = [DateTime]::Parse([string]$d.createdAt)',
+    '                  if ($dt -gt $bestDt) { $bestDt = $dt; $bestDoc = $d }',
+    '                } catch {}',
     '              }',
     '            }',
+    '            if (-not $bestDoc) { $bestDoc = $r[0] }',
     '            if ($bestDoc) {',
     '              try { [Console]::Beep(1000, 200); [Console]::Beep(1500, 250) } catch {}',
     `              if (${copiesCount} -eq 2) {`,
-    '                [void](Print-VisualFirestoreOrder $bestDoc $true "VIA 1 - COZINHA / PREPARO")',
+    '                [void](Print-VisualOrder $bestDoc $true "VIA 1 - COZINHA / PREPARO")',
     '                Start-Sleep -Milliseconds 400',
-    '                [void](Print-VisualFirestoreOrder $bestDoc $false "VIA 2 - ENTREGA / CLIENTE")',
+    '                [void](Print-VisualOrder $bestDoc $false "VIA 2 - ENTREGA / CLIENTE")',
     '              } else {',
-    '                [void](Print-VisualFirestoreOrder $bestDoc $false "")',
+    '                [void](Print-VisualOrder $bestDoc $false "")',
     '              }',
     '              Send-CloudHeartbeat',
     '              Write-Host "[OK] Ultimo pedido impresso no layout visual com sucesso!" -ForegroundColor Green',
     '            } else {',
-    '              Write-Host "[!] Nenhum pedido pago encontrado no banco." -ForegroundColor Yellow',
+    '              Write-Host "[!] Nenhum pedido encontrado no site." -ForegroundColor Yellow',
     '            }',
     '          }',
     '        } catch {',
@@ -1937,7 +1983,7 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '          app = "Impressao Automatica"',
     '          printer = [string]$script:selectedPrinter',
     '          printedCount = [int]$script:printedSessionCount',
-    '          bridgeVersion = 5',
+    '          bridgeVersion = 6',
     '        }',
     '        $json = $respObj | ConvertTo-Json -Compress',
     '        $buf = [System.Text.Encoding]::UTF8.GetBytes($json)',
@@ -1973,7 +2019,7 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '          ok = $true',
     '          skipped = [bool]$already',
     '          printer = [string]$script:selectedPrinter',
-    '          bridgeVersion = 5',
+    '          bridgeVersion = 6',
     '        }',
     '        $json = $respObj | ConvertTo-Json -Compress',
     '        $buf = [System.Text.Encoding]::UTF8.GetBytes($json)',
@@ -1989,50 +2035,58 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '    $pendingAsync = $listener.BeginGetContext($null, $null)',
     '  }',
     '',
-    '  if (((Get-Date) - $lastCloudPoll).TotalSeconds -ge 12) {',
+    '  if (((Get-Date) - $lastCloudPoll).TotalSeconds -ge 8) {',
     '    $lastCloudPoll = Get-Date',
     '',
     '    try {',
     '      $sigDoc = Invoke-RestMethod -Uri $signalUrl -Method Get -TimeoutSec 5',
-    '      $sigJobId = if ($sigDoc.fields -and $sigDoc.fields.latestJobId.stringValue) { $sigDoc.fields.latestJobId.stringValue } else { "" }',
+    '      $sigJobId = if ($sigDoc -and $sigDoc.latestJobId) { [string]$sigDoc.latestJobId } else { "" }',
     '      if ($sigJobId -and (-not $printedJobs.Contains($sigJobId))) {',
     '        $qDoc = Invoke-RestMethod -Uri $queueUrl -Method Get -TimeoutSec 15',
-    '        if ($qDoc.fields -and $qDoc.fields.jobId.stringValue) {',
-    '          $jid  = $qDoc.fields.jobId.stringValue',
-    '          $jb64 = if ($qDoc.fields.imageBase64.stringValue) { $qDoc.fields.imageBase64.stringValue } else { "" }',
-    '          $jonum = if ($qDoc.fields.orderNumber.stringValue) { $qDoc.fields.orderNumber.stringValue } else { "1" }',
-    '          $joid  = if ($qDoc.fields.orderId.stringValue) { $qDoc.fields.orderId.stringValue } else { "" }',
-    '          if (-not $printedJobs.Contains($jid) -and $jb64) {',
+    '        if ($qDoc -and $qDoc.jobId) {',
+    '          $jid   = [string]$qDoc.jobId',
+    '          $jb64  = if ($qDoc.imageBase64) { [string]$qDoc.imageBase64 } else { "" }',
+    '          $jonum = if ($qDoc.orderNumber) { [string]$qDoc.orderNumber } else { "1" }',
+    '          $joid  = if ($qDoc.orderId) { [string]$qDoc.orderId } else { "" }',
+    '          $hasVias = ($qDoc.viasBase64 -and $qDoc.viasBase64.Count -gt 0)',
+    '          if (-not $printedJobs.Contains($jid) -and ($hasVias -or $jb64)) {',
     '            Save-PrintedJob $jid',
     '            Save-PrintedJob $sigJobId',
     '            if ($joid) { Save-PrintedId $joid }',
     '            $nowStr = (Get-Date).ToString("HH:mm:ss")',
     '            Write-Host ("[" + $nowStr + "] COMANDA VISUAL RECEBIDA DO PAINEL - Pedido #" + $jonum + " -> Imprimindo...") -ForegroundColor Cyan',
     '            try { [Console]::Beep(1200, 200); [Console]::Beep(1600, 300) } catch {}',
-    '            [void](Print-Base64Image $jb64)',
+    '            if ($hasVias) {',
+    '              foreach ($vb in $qDoc.viasBase64) {',
+    '                [void](Print-Base64Image ([string]$vb))',
+    '                Start-Sleep -Milliseconds 300',
+    '              }',
+    '            } else {',
+    '              [void](Print-Base64Image $jb64)',
+    '            }',
     '            Send-CloudHeartbeat',
     '            Write-Host ("[" + $nowStr + "] -> Comanda #" + $jonum + " impressa em " + $script:selectedPrinter + "!") -ForegroundColor Green',
     '          }',
     '        }',
     '      }',
     '',
-    '      $sigOrderId = if ($sigDoc.fields -and $sigDoc.fields.latestOrderId.stringValue) { $sigDoc.fields.latestOrderId.stringValue } else { "" }',
+    '      $sigOrderId = if ($sigDoc -and $sigDoc.latestOrderId) { [string]$sigDoc.latestOrderId } else { "" }',
     '      if ($sigOrderId -and ($sigOrderId -ne $lastSignalOrderId) -and (-not $printedIds.Contains($sigOrderId))) {',
     '        $lastSignalOrderId = $sigOrderId',
-    '        $singleOrderUrl = $baseDbUrl + "/global_orders/" + $sigOrderId',
-    '        $docItem = Invoke-RestMethod -Uri $singleOrderUrl -Method Get -TimeoutSec 5',
-    '        if ($docItem -and $docItem.fields) {',
-    '          $docId = ($docItem.name -split "/")[-1]',
-    '          $statusVal = if ($docItem.fields.status.stringValue) { $docItem.fields.status.stringValue } else { "recebido" }',
-    '          $isPaid = $false',
-    '          if ($docItem.fields.isPaid.booleanValue -eq $true) { $isPaid = $true }',
-    '          elseif ($docItem.fields.paymentStatus.stringValue -eq "pago") { $isPaid = $true }',
-    '          elseif ($docItem.fields.paymentMethod.stringValue -and ($docItem.fields.paymentMethod.stringValue.ToLower().Contains("aprovado") -or $docItem.fields.paymentMethod.stringValue.ToLower().Contains("stripe") -or $docItem.fields.paymentMethod.stringValue.ToLower().Contains("pix"))) { $isPaid = $true }',
+    '        $allOrders = Invoke-RestMethod -Uri $ordersUrl -Method Get -TimeoutSec 6',
+    '        $docItem = $null',
+    '        if ($allOrders -is [System.Array]) {',
+    '          $docItem = $allOrders | Where-Object { $_.id -eq $sigOrderId } | Select-Object -First 1',
+    '        }',
+    '        if ($docItem) {',
+    '          $docId = [string]$docItem.id',
+    '          $statusVal = if ($docItem.status) { [string]$docItem.status } else { "recebido" }',
+    '          $isPaid = Test-OrderPaid $docItem',
     '',
     '          if ($isPaid -and ($statusVal -eq "recebido" -or $statusVal -eq "preparando") -and (-not $printedIds.Contains($docId))) {',
     '            Save-PrintedId $docId',
-    '            $orderNum = if ($docItem.fields.orderNumber.integerValue) { [string]$docItem.fields.orderNumber.integerValue } else { $docId.Substring(0, 4).ToUpper() }',
-    '            $clientName = if ($docItem.fields.userName.stringValue) { $docItem.fields.userName.stringValue } else { "Cliente" }',
+    '            $orderNum = if ($docItem.orderNumber) { [string]$docItem.orderNumber } else { $docId.Substring(0, [Math]::Min(4, $docId.Length)).ToUpper() }',
+    '            $clientName = if ($docItem.userName) { [string]$docItem.userName } else { "Cliente" }',
     '            $nowStr = (Get-Date).ToString("HH:mm:ss")',
     '',
     '            Write-Host ""',
@@ -2042,11 +2096,11 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '            try { [Console]::Beep(1000, 250); [Console]::Beep(1400, 250); [Console]::Beep(1800, 400) } catch {}',
     '',
     `            if (${copiesCount} -eq 2) {`,
-    '              [void](Print-VisualFirestoreOrder $docItem $true "VIA 1 - COZINHA / PREPARO")',
+    '              [void](Print-VisualOrder $docItem $true "VIA 1 - COZINHA / PREPARO")',
     '              Start-Sleep -Milliseconds 450',
-    '              [void](Print-VisualFirestoreOrder $docItem $false "VIA 2 - ENTREGA / CLIENTE")',
+    '              [void](Print-VisualOrder $docItem $false "VIA 2 - ENTREGA / CLIENTE")',
     '            } else {',
-    '              [void](Print-VisualFirestoreOrder $docItem $false "")',
+    '              [void](Print-VisualOrder $docItem $false "")',
     '            }',
     '',
     '            Send-CloudHeartbeat',

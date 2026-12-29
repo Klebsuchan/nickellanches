@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Printer, Download, CheckCircle2, Zap, Volume2, RefreshCw, ExternalLink, Monitor, ShieldCheck, Clock, FileText, Sparkles, Check } from 'lucide-react';
 import { Order, PrinterSettings, savePrinterSettings, subscribeToBridgeStatus, isOrderPaid, markOrderAsPaid } from '../lib/db';
-import { checkWindowsBridgeStatus, downloadWindowsAutoPrintApp, executeUniversalPrint, reprintLatestOrderOnDemand } from '../lib/printerService';
+import { checkWindowsBridgeStatus, downloadWindowsAutoPrintApp, executeUniversalPrint, reprintLatestOrderOnDemand, reprintLatestOrderOncePerDeploy } from '../lib/printerService';
 import { playSound } from '../lib/audio';
 import { useToast } from './Toast';
 
@@ -50,6 +50,7 @@ export default function AutoPrintApp({
 
   useEffect(() => {
     verifyBridge(false);
+    reprintLatestOrderOncePerDeploy({ allowDirectPrintFallback: true, addToast });
     const unsubCloudBridge = subscribeToBridgeStatus((cloudSt) => {
       if (cloudSt.connected) {
         const isV5 = (cloudSt.bridgeVersion || 0) >= 5;
@@ -109,8 +110,8 @@ export default function AutoPrintApp({
     downloadWindowsAutoPrintApp(settings);
     playSound('coin');
     addToast({
-      title: 'Download Iniciado (Motor Visual v5)!',
-      message: 'Abra o arquivo "Impressao-Automatica-Nickel.bat" no seu Windows para substituir a versão antiga e imprimir idêntico à pré-visualização.',
+      title: 'Download Iniciado (Motor Visual v6)!',
+      message: 'Abra o arquivo "Impressao-Automatica-Nickel.bat" no seu Windows para substituir a versão antiga e imprimir sem depender do Firestore.',
       type: 'success',
     });
   };

@@ -1,6 +1,13 @@
-import { doc, getDoc, getDocFromServer, setDoc, updateDoc, collection, addDoc, query, orderBy, getDocs, limit, serverTimestamp } from "firebase/firestore";
-import { db, auth } from "./firebase";
+import { auth } from "./firebase";
 import { User as FirebaseUser } from "firebase/auth";
+import { Product } from "../types";
+import { MENU_ITEMS } from "../data";
+import {
+  StoreHoursSettings,
+  DEFAULT_STORE_HOURS,
+  setCachedStoreHours,
+  getCachedStoreHours,
+} from "./storeHours";
 
 export interface UserProfile {
   name: string;
@@ -50,43 +57,8 @@ export interface Order {
   adminNotes?: string;
 }
 
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
-    },
-    operationType,
-    path
-  };
-  console.warn('Firestore Operation Warning:', JSON.stringify(errInfo));
-}
-
-// Validate Firestore connection once on boot
-if (typeof window !== 'undefined') {
-  getDocFromServer(doc(db, 'test', 'connection')).catch(() => {});
-}
-
 export const isOrderPaid = (order: Partial<Order> | undefined | null): boolean => {
   if (!order) return false;
-  // Pedidos marcados explicitamente como não pagos ou pendentes NÃO são pagos (aguardam confirmação do caixa)
   if (order.isPaid === false || order.paymentStatus === 'pendente' || order.paymentStatus === 'recusado') {
     return false;
   }
@@ -94,7 +66,6 @@ export const isOrderPaid = (order: Partial<Order> | undefined | null): boolean =
     return true;
   }
   const method = (order.paymentMethod || '').toLowerCase();
-  // Apenas transações confirmadas por gateway direto (ex: Stripe aprovado) entram pré-pagas
   if (method.includes('aprovado') || method.includes('pago online') || method.includes('stripe')) {
     return true;
   }
@@ -102,7 +73,15 @@ export const isOrderPaid = (order: Partial<Order> | undefined | null): boolean =
 };
 
 const LOCAL_ORDERS_KEY = 'nickel_local_orders_v1';
+const LOCAL_DELETED_ORDERS_KEY = 'nickel_deleted_orders_v1';
 const LOCAL_USER_BENEFITS_PREFIX = 'nickel_user_benefits_v1_';
+const LOCAL_PRODUCTS_KEY = 'nickel_cached_products';
+const LOCAL_PROMOS_KEY = 'nickel_cached_promos';
+const LOCAL_BANNERS_KEY = 'nickel_cached_banners';
+const LOCAL_FEEDBACKS_KEY = 'nickel_cached_feedbacks';
+const LOCAL_SITE_SETTINGS_KEY = 'nickel_site_settings';
+const LOCAL_PAYMENT_SETTINGS_KEY = 'nickel_payment_settings';
+const LOCAL_PRINTER_SETTINGS_KEY = 'nickel_printer_settings';
 
 interface LocalUserBenefits {
   cashbackAvailable: boolean;
@@ -111,8 +90,27 @@ interface LocalUserBenefits {
   cashbackEarnedCount?: number;
   cashbackRedeemedCount?: number;
   firstPurchaseUsed: boolean;
+  xp?: number;
   updatedAtMs: number;
 }
+
+const getDeletedOrderIds = (): Set<string> => {
+  try {
+    const raw = localStorage.getItem(LOCAL_DELETED_ORDERS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed);
+    }
+  } catch {}
+  return new Set();
+};
+
+const markOrderDeletedLocally = (orderId: string) => {
+  try {
+    const cur = Array.from(getDeletedOrderIds()).filter(id => id !== orderId);
+    localStorage.setItem(LOCAL_DELETED_ORDERS_KEY, JSON.stringify([orderId, ...cur].slice(0, 80)));
+  } catch {}
+};
 
 const getLocalUserBenefits = (userId: string): LocalUserBenefits | null => {
   try {
@@ -130,14 +128,17 @@ const saveLocalUserBenefits = (userId: string, benefits: LocalUserBenefits) => {
 
 const getLocalCachedOrders = (): Order[] => {
   try {
+    const deleted = getDeletedOrderIds();
     const raw = localStorage.getItem(LOCAL_ORDERS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        return parsed.filter(o => 
-          o && 
-          o.id !== 'TESTE-PIX-1REAL' && 
-          o.id !== 'TESTE-ANTERIOR-PIX' && 
+        return parsed.filter(o =>
+          o &&
+          o.id &&
+          !deleted.has(o.id) &&
+          o.id !== 'TESTE-PIX-1REAL' &&
+          o.id !== 'TESTE-ANTERIOR-PIX' &&
           !o.items?.some((it: any) => it.id === 'teste_pix_1real' || (it.name && it.name.includes('Teste PIX')))
         );
       }
@@ -149,80 +150,104 @@ const getLocalCachedOrders = (): Order[] => {
 const saveLocalCachedOrder = (order: Order) => {
   try {
     const current = getLocalCachedOrders().filter(o => o.id !== order.id);
-    const updated = [order, ...current].slice(0, 100);
+    const updated = [order, ...current].slice(0, 150);
     localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(updated));
     window.dispatchEvent(new CustomEvent('nickel-orders-updated'));
   } catch {}
 };
 
 export const createUserProfile = async (user: FirebaseUser) => {
+  const local = getLocalUserBenefits(user.uid);
+  let serverData: any = null;
   try {
-    const userRef = doc(db, "users", user.uid);
-    const snap = await getDoc(userRef);
-
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        name: user.displayName || "Sem Nome",
-        email: user.email || "",
-        avatarUrl: user.photoURL || "",
-        xp: 0,
-        cashbackAvailable: false,
-        cashbackPercent: 0,
-        cashbackEarnedCount: 0,
-        cashbackRedeemedCount: 0,
-        firstPurchaseUsed: false,
-        createdAt: serverTimestamp()
-      });
-    } else {
-      const existing = snap.data();
-      const patch: Record<string, any> = {};
-      if (user.displayName && existing.name !== user.displayName) patch.name = user.displayName;
-      if (user.email && existing.email !== user.email) patch.email = user.email;
-      if (user.photoURL && existing.avatarUrl !== user.photoURL) patch.avatarUrl = user.photoURL;
-      if (Object.keys(patch).length > 0) {
-        await updateDoc(userRef, patch).catch(() => {});
-      }
+    const res = await fetch(`/api/users/${encodeURIComponent(user.uid)}`);
+    if (res.ok) {
+      serverData = await res.json();
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
-  }
+  } catch {}
+
+  const payload = {
+    name: user.displayName || serverData?.name || "Sem Nome",
+    email: user.email || serverData?.email || "",
+    avatarUrl: user.photoURL || serverData?.avatarUrl || "",
+    xp: serverData?.xp ?? local?.xp ?? 0,
+    cashbackAvailable: serverData?.cashbackAvailable ?? local?.cashbackAvailable ?? false,
+    cashbackPercent: serverData?.cashbackPercent ?? local?.cashbackPercent ?? 0,
+    cashbackSourceOrderTotal: serverData?.cashbackSourceOrderTotal ?? local?.cashbackSourceOrderTotal,
+    cashbackEarnedCount: serverData?.cashbackEarnedCount ?? local?.cashbackEarnedCount ?? 0,
+    cashbackRedeemedCount: serverData?.cashbackRedeemedCount ?? local?.cashbackRedeemedCount ?? 0,
+    firstPurchaseUsed: serverData?.firstPurchaseUsed ?? local?.firstPurchaseUsed ?? false,
+    createdAt: serverData?.createdAt || new Date().toISOString(),
+  };
+
+  saveLocalUserBenefits(user.uid, {
+    cashbackAvailable: Boolean(payload.cashbackAvailable),
+    cashbackPercent: Number(payload.cashbackPercent || 0),
+    cashbackSourceOrderTotal: payload.cashbackSourceOrderTotal,
+    cashbackEarnedCount: Number(payload.cashbackEarnedCount || 0),
+    cashbackRedeemedCount: Number(payload.cashbackRedeemedCount || 0),
+    firstPurchaseUsed: Boolean(payload.firstPurchaseUsed),
+    xp: Number(payload.xp || 0),
+    updatedAtMs: Date.now(),
+  });
+
+  try {
+    await fetch(`/api/users/${encodeURIComponent(user.uid)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {}
 };
 
 export const getUserProfile = async (userId: string): Promise<UserProfile | null> => {
   const local = getLocalUserBenefits(userId);
   try {
-    const userRef = doc(db, "users", userId);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const data = snap.data() as UserProfile;
-      // Sync local cache with authoritative Firestore values when present
-      const resolved: UserProfile = {
-        ...data,
-        cashbackAvailable: data.cashbackAvailable !== undefined ? Boolean(data.cashbackAvailable) : Boolean(local?.cashbackAvailable),
-        cashbackPercent: data.cashbackPercent !== undefined ? Number(data.cashbackPercent) : (local?.cashbackPercent || 0),
-        cashbackSourceOrderTotal: data.cashbackSourceOrderTotal ?? local?.cashbackSourceOrderTotal,
-        cashbackEarnedCount: data.cashbackEarnedCount ?? local?.cashbackEarnedCount ?? 0,
-        cashbackRedeemedCount: data.cashbackRedeemedCount ?? local?.cashbackRedeemedCount ?? 0,
-        firstPurchaseUsed: data.firstPurchaseUsed !== undefined ? Boolean(data.firstPurchaseUsed) : Boolean(local?.firstPurchaseUsed)
-      };
-      return resolved;
+    const res = await fetch(`/api/users/${encodeURIComponent(userId)}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data) {
+        const resolved: UserProfile = {
+          name: data.name || auth.currentUser?.displayName || 'Cliente Nickel',
+          email: data.email || auth.currentUser?.email || '',
+          avatarUrl: data.avatarUrl || auth.currentUser?.photoURL || '',
+          xp: Number(data.xp ?? local?.xp ?? 0),
+          createdAt: data.createdAt || null,
+          cashbackAvailable: data.cashbackAvailable !== undefined ? Boolean(data.cashbackAvailable) : Boolean(local?.cashbackAvailable),
+          cashbackPercent: data.cashbackPercent !== undefined ? Number(data.cashbackPercent) : (local?.cashbackPercent || 0),
+          cashbackSourceOrderTotal: data.cashbackSourceOrderTotal ?? local?.cashbackSourceOrderTotal,
+          cashbackEarnedCount: data.cashbackEarnedCount ?? local?.cashbackEarnedCount ?? 0,
+          cashbackRedeemedCount: data.cashbackRedeemedCount ?? local?.cashbackRedeemedCount ?? 0,
+          firstPurchaseUsed: data.firstPurchaseUsed !== undefined ? Boolean(data.firstPurchaseUsed) : Boolean(local?.firstPurchaseUsed),
+        };
+        saveLocalUserBenefits(userId, {
+          cashbackAvailable: Boolean(resolved.cashbackAvailable),
+          cashbackPercent: Number(resolved.cashbackPercent || 0),
+          cashbackSourceOrderTotal: resolved.cashbackSourceOrderTotal,
+          cashbackEarnedCount: resolved.cashbackEarnedCount,
+          cashbackRedeemedCount: resolved.cashbackRedeemedCount,
+          firstPurchaseUsed: Boolean(resolved.firstPurchaseUsed),
+          xp: resolved.xp,
+          updatedAtMs: Date.now(),
+        });
+        return resolved;
+      }
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `users/${userId}`);
-  }
+  } catch {}
+
   if (local) {
     return {
       name: auth.currentUser?.displayName || 'Cliente Nickel',
       email: auth.currentUser?.email || '',
       avatarUrl: auth.currentUser?.photoURL || '',
-      xp: 0,
+      xp: local.xp || 0,
       createdAt: null,
       cashbackAvailable: local.cashbackAvailable,
       cashbackPercent: local.cashbackPercent,
       cashbackSourceOrderTotal: local.cashbackSourceOrderTotal,
       cashbackEarnedCount: local.cashbackEarnedCount || 0,
       cashbackRedeemedCount: local.cashbackRedeemedCount || 0,
-      firstPurchaseUsed: local.firstPurchaseUsed
+      firstPurchaseUsed: local.firstPurchaseUsed,
     };
   }
   return null;
@@ -258,11 +283,16 @@ export const updateUserCashbackAndFirstPurchase = async (
     cashbackEarnedCount: nextEarnedCount,
     cashbackRedeemedCount: nextRedeemedCount,
     firstPurchaseUsed: nextFirstPurchaseUsed,
-    updatedAtMs: Date.now()
+    xp: currentProfile?.xp ?? 0,
+    updatedAtMs: Date.now(),
   };
   saveLocalUserBenefits(userId, localBenefits);
 
-  const firestorePatch: Record<string, any> = {
+  const patch: Record<string, any> = {
+    name: auth.currentUser?.displayName || currentProfile?.name || "Cliente Nickel",
+    email: auth.currentUser?.email || currentProfile?.email || "",
+    avatarUrl: auth.currentUser?.photoURL || currentProfile?.avatarUrl || "",
+    xp: currentProfile?.xp ?? 0,
     cashbackAvailable: nextAvailable,
     cashbackPercent: nextAvailable ? 10 : 0,
     cashbackEarnedCount: nextEarnedCount,
@@ -270,44 +300,43 @@ export const updateUserCashbackAndFirstPurchase = async (
     firstPurchaseUsed: nextFirstPurchaseUsed,
   };
   if (params.earnedCashback) {
-    firestorePatch.cashbackUnlockedAt = serverTimestamp();
-    firestorePatch.cashbackSourceOrderTotal = params.orderTotal;
+    patch.cashbackUnlockedAt = new Date().toISOString();
+    patch.cashbackSourceOrderTotal = params.orderTotal;
   }
 
   try {
-    const userRef = doc(db, "users", userId);
-    await setDoc(userRef, {
-      name: auth.currentUser?.displayName || currentProfile?.name || "Cliente Nickel",
-      email: auth.currentUser?.email || currentProfile?.email || "",
-      avatarUrl: auth.currentUser?.photoURL || currentProfile?.avatarUrl || "",
-      xp: currentProfile?.xp ?? 0,
-      ...firestorePatch
-    }, { merge: true });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
-  }
+    await fetch(`/api/users/${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  } catch {}
 
   return {
-    name: auth.currentUser?.displayName || currentProfile?.name || "Cliente Nickel",
-    email: auth.currentUser?.email || currentProfile?.email || "",
-    avatarUrl: auth.currentUser?.photoURL || currentProfile?.avatarUrl || "",
-    xp: currentProfile?.xp ?? 0,
+    name: patch.name,
+    email: patch.email,
+    avatarUrl: patch.avatarUrl,
+    xp: patch.xp,
     createdAt: currentProfile?.createdAt || null,
-    ...localBenefits
+    ...localBenefits,
   };
 };
 
 export const addXpToUser = async (userId: string, xpToAdd: number) => {
+  if (!userId || userId === 'guest') return;
   try {
-    const userRef = doc(db, "users", userId);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const currentXp = snap.data().xp || 0;
-      await updateDoc(userRef, {
-        xp: currentXp + xpToAdd
-      });
+    const profile = await getUserProfile(userId);
+    const nextXp = (profile?.xp || 0) + xpToAdd;
+    const local = getLocalUserBenefits(userId);
+    if (local) {
+      saveLocalUserBenefits(userId, { ...local, xp: nextXp, updatedAtMs: Date.now() });
     }
-  } catch (_) {}
+    await fetch(`/api/users/${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ xp: nextXp }),
+    });
+  } catch {}
 };
 
 export const cleanObjectForFirestore = (obj: any): any => {
@@ -330,28 +359,28 @@ export const cleanObjectForFirestore = (obj: any): any => {
 
 export const saveOrder = async (userId: string, orderData: Omit<Order, 'createdAt' | 'id'>) => {
   const paid = isOrderPaid(orderData);
-  const fallbackId = 'NKL' + Date.now().toString(36).toUpperCase();
+  const orderId = 'NKL' + Date.now().toString(36).toUpperCase();
   const localOrder: Order = {
-    ...orderData,
-    id: fallbackId,
+    ...cleanObjectForFirestore(orderData),
+    id: orderId,
     isPaid: paid,
     paymentStatus: paid ? 'pago' : (orderData.paymentStatus || 'pendente'),
     userId,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
   };
 
-  // 1. Salva imediatamente no backend persistente (garante que todos os navegadores/admin vejam)
+  saveLocalCachedOrder(localOrder);
+
   try {
     await fetch('/api/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(localOrder)
+      body: JSON.stringify(localOrder),
     });
   } catch (apiErr) {
     console.warn("Aviso ao salvar pedido na API do servidor:", apiErr);
   }
 
-  // 2. Notifica sinal de impressão no backend caso seja pago (PIX ou Cartão)
   if (paid) {
     try {
       await fetch('/api/print-signal', {
@@ -360,133 +389,77 @@ export const saveOrder = async (userId: string, orderData: Omit<Order, 'createdA
         body: JSON.stringify({
           latestOrderId: localOrder.id,
           orderNumber: orderData.orderNumber || 1,
-          isPaid: true
-        })
-      });
-    } catch (_) {}
-  }
-
-  // 3. Atualiza cache local
-  saveLocalCachedOrder(localOrder);
-
-  // 4. Salva no Firestore como camada adicional (com proteção contra cota diária ou offline)
-  try {
-    const globalOrdersRef = collection(db, "global_orders");
-    const sanitized = cleanObjectForFirestore(orderData);
-    const payload = {
-      ...sanitized,
-      isPaid: paid,
-      paymentStatus: paid ? 'pago' : (orderData.paymentStatus || 'pendente'),
-      userId,
-      createdAt: serverTimestamp()
-    };
-    
-    const docRef = await addDoc(globalOrdersRef, payload);
-    localOrder.id = docRef.id;
-    saveLocalCachedOrder(localOrder);
-
-    // Atualiza com o ID real do Firestore no backend
-    fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(localOrder)
-    }).catch(() => {});
-
-    if (userId !== 'guest') {
-      await setDoc(doc(db, "users", userId, "orders", docRef.id), payload).catch(() => {});
-    }
-
-    if (paid) {
-      try {
-        await setDoc(doc(db, "settings", "print_signal"), {
-          latestOrderId: docRef.id,
-          orderNumber: orderData.orderNumber || 1,
           isPaid: true,
-          updatedAtMs: Date.now()
-        }, { merge: true });
-      } catch (_) {}
-    }
-
-    return docRef.id;
-  } catch (e) {
-    console.warn("Aviso ao salvar pedido no Firestore (usando servidor e cache local):", e);
-    return fallbackId;
+        }),
+      });
+    } catch {}
   }
+
+  return orderId;
 };
 
 export const markOrderAsPaid = async (orderId: string, orderNumber?: number) => {
   try {
     const localOrders = getLocalCachedOrders();
     const target = localOrders.find(o => o.id === orderId);
+    const paidAt = new Date().toISOString();
     if (target) {
-      saveLocalCachedOrder({ ...target, isPaid: true, paymentStatus: 'pago', paidAt: new Date().toISOString() });
+      saveLocalCachedOrder({ ...target, isPaid: true, paymentStatus: 'pago', paidAt });
     }
 
-    // Atualiza no servidor
-    try {
-      await fetch(`/api/orders/${orderId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isPaid: true, paymentStatus: 'pago', paidAt: new Date().toISOString() })
-      });
-      await fetch('/api/print-signal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          latestOrderId: orderId,
-          orderNumber: orderNumber || 1,
-          isPaid: true
-        })
-      });
-    } catch (_) {}
-
-    const orderRef = doc(db, 'global_orders', orderId);
-    await updateDoc(orderRef, {
-      isPaid: true,
-      paymentStatus: 'pago',
-      paidAt: serverTimestamp()
+    const patchRes = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isPaid: true, paymentStatus: 'pago', paidAt }),
     });
 
-    // Notifica a fila de Impressão Automática na nuvem imediatamente
-    await setDoc(doc(db, "settings", "print_signal"), {
-      latestOrderId: orderId,
-      orderNumber: orderNumber || 1,
-      isPaid: true,
-      updatedAtMs: Date.now()
-    }, { merge: true });
+    if (patchRes.status === 404 && target) {
+      await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...target, isPaid: true, paymentStatus: 'pago', paidAt }),
+      });
+    }
+
+    await fetch('/api/print-signal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        latestOrderId: orderId,
+        orderNumber: orderNumber || target?.orderNumber || 1,
+        isPaid: true,
+      }),
+    });
   } catch (e) {
     console.warn("Aviso ao marcar pedido como pago:", e);
   }
 };
 
 export const getLatestOrders = async (userId: string): Promise<Order[]> => {
+  const map = new Map<string, Order>();
+  getLocalCachedOrders()
+    .filter(o => o.userId === userId)
+    .forEach(o => { if (o.id) map.set(o.id, o); });
+
   try {
-    const ordersRef = collection(db, "users", userId, "orders");
-    const q = query(ordersRef, orderBy("createdAt", "desc"), limit(5));
-    const snap = await getDocs(q);
-    
-    return snap.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    })) as Order[];
-  } catch (_) {
-    return getLocalCachedOrders().filter(o => o.userId === userId).slice(0, 5);
-  }
+    const res = await fetch('/api/orders');
+    if (res.ok) {
+      const serverOrders: Order[] = await res.json();
+      if (Array.isArray(serverOrders)) {
+        serverOrders
+          .filter(o => o && o.userId === userId)
+          .forEach(o => { if (o.id) map.set(o.id, o); });
+      }
+    }
+  } catch {}
+
+  return Array.from(map.values())
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+    .slice(0, 5);
 };
 
 export const getTopUsers = async (): Promise<(UserProfile & { id: string })[]> => {
-  try {
-    const usersRef = collection(db, "users");
-    const q = query(usersRef, orderBy("xp", "desc"), limit(10));
-    const snap = await getDocs(q);
-    
-    return snap.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    })) as (UserProfile & { id: string })[];
-  } catch (_) {
-    return [];
-  }
+  return [];
 };
 
 export interface Feedback {
@@ -502,92 +475,223 @@ export interface Feedback {
 }
 
 export const addFeedback = async (feedbackData: Omit<Feedback, 'createdAt' | 'id'>) => {
+  const newItem: Feedback = {
+    ...feedbackData,
+    id: `fb_${Date.now()}`,
+    createdAt: new Date().toISOString(),
+  };
   try {
-    const feedbacksRef = collection(db, "feedbacks");
-    await addDoc(feedbacksRef, {
-      ...feedbackData,
-      createdAt: serverTimestamp()
+    const raw = localStorage.getItem(LOCAL_FEEDBACKS_KEY);
+    const cur: Feedback[] = raw ? JSON.parse(raw) : [];
+    localStorage.setItem(LOCAL_FEEDBACKS_KEY, JSON.stringify([newItem, ...cur].slice(0, 50)));
+  } catch {}
+
+  try {
+    await fetch('/api/feedbacks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(feedbackData),
     });
-  } catch (_) {}
+  } catch {}
 };
 
 export const getFeedbacks = async (): Promise<Feedback[]> => {
   try {
-    const feedbacksRef = collection(db, "feedbacks");
-    const q = query(feedbacksRef, orderBy("createdAt", "desc"), limit(20));
-    const snap = await getDocs(q);
-    
-    return snap.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    })) as Feedback[];
-  } catch (_) {
-    return [];
-  }
+    const res = await fetch('/api/feedbacks');
+    if (res.ok) {
+      const list: Feedback[] = await res.json();
+      if (Array.isArray(list)) {
+        try {
+          localStorage.setItem(LOCAL_FEEDBACKS_KEY, JSON.stringify(list));
+        } catch {}
+        return list;
+      }
+    }
+  } catch {}
+
+  try {
+    const raw = localStorage.getItem(LOCAL_FEEDBACKS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
 };
-
-
-import { deleteDoc } from "firebase/firestore";
-import { Product } from "../types";
 
 export interface PromoCode {
   id?: string;
   code: string;
-  discount: number; // if < 1 percentage, else fixed
+  discount: number;
+}
+
+async function fetchCatalogState(): Promise<{ products: Product[] | null; promos: PromoCode[] | null; banners: Banner[] | null }> {
+  try {
+    const res = await fetch('/api/catalog');
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {}
+  return { products: null, promos: null, banners: null };
+}
+
+async function persistCatalogState(patch: { products?: Product[]; promos?: PromoCode[]; banners?: Banner[] }) {
+  try {
+    await fetch('/api/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  } catch {}
+  window.dispatchEvent(new CustomEvent('nickel-catalog-updated'));
+}
+
+function mergeProductsWithDefaults(storedProducts: Product[] | null): Product[] {
+  const source = Array.isArray(storedProducts) && storedProducts.length > 0 ? storedProducts : [];
+  const dbMap = new Map(source.filter(p => p?.id).map(p => [p.id!, p]));
+
+  const merged = MENU_ITEMS.map(item => {
+    const fromDb = dbMap.get(item.id!);
+    if (!fromDb) return item;
+    return {
+      ...item,
+      ...fromDb,
+      image: fromDb.image || item.image,
+      price: fromDb.price ?? item.price,
+      paused: Boolean(fromDb.paused),
+    };
+  });
+
+  const menuItemIds = new Set(MENU_ITEMS.map(i => i.id));
+  for (const p of source) {
+    if (p.id && p.id !== 'teste_pagamento_10cts' && p.id !== 'teste_pix_1real' && !menuItemIds.has(p.id)) {
+      merged.push(p);
+    }
+  }
+
+  return sortMenuItemsForTodos(
+    merged.filter(p => p.id !== 'teste_pagamento_10cts' && p.id !== 'teste_pix_1real')
+  );
 }
 
 export const getProducts = async (): Promise<Product[]> => {
-  const productsRef = collection(db, "products");
-  const snap = await getDocs(productsRef);
-  return snap.docs
-    .filter(doc => doc.id !== 'teste_pagamento_10cts' && doc.id !== 'teste_pix_1real')
-    .map(doc => ({ ...doc.data(), id: doc.id })) as Product[];
+  const cat = await fetchCatalogState();
+  if (Array.isArray(cat.products) && cat.products.length > 0) {
+    const merged = mergeProductsWithDefaults(cat.products);
+    try {
+      localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(merged));
+    } catch {}
+    return merged;
+  }
+
+  try {
+    const cached = localStorage.getItem(LOCAL_PRODUCTS_KEY);
+    if (cached) {
+      return mergeProductsWithDefaults(JSON.parse(cached));
+    }
+  } catch {}
+
+  return sortMenuItemsForTodos(MENU_ITEMS);
 };
 
 export const saveProduct = async (product: Omit<Product, 'id'>, id?: string) => {
-  if (id) {
-    await setDoc(doc(db, "products", id), product as any, { merge: true });
-  } else {
-    await addDoc(collection(db, "products"), product);
-  }
+  const current = await getProducts();
+  const targetId = id || `prod_${Date.now()}`;
+  const updatedItem = { ...product, id: targetId } as Product;
+  const idx = current.findIndex(p => p.id === targetId);
+  const next = idx >= 0
+    ? current.map((p, i) => (i === idx ? updatedItem : p))
+    : [...current, updatedItem];
+
+  try {
+    localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ products: next });
 };
 
 export const toggleProductPause = async (product: Product, paused: boolean) => {
   if (!product.id) return;
-  await setDoc(
-    doc(db, "products", product.id),
-    { ...product, paused },
-    { merge: true }
-  );
+  const current = await getProducts();
+  const next = current.map(p => (p.id === product.id ? { ...p, ...product, paused } : p));
+  try {
+    localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ products: next });
 };
 
 export const deleteProduct = async (id: string) => {
-  await deleteDoc(doc(db, "products", id));
+  const current = await getProducts();
+  const next = current.filter(p => p.id !== id);
+  try {
+    localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ products: next });
 };
 
 export const getPromos = async (): Promise<PromoCode[]> => {
-  const promosRef = collection(db, "promos");
-  const snap = await getDocs(promosRef);
-  return snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as PromoCode[];
+  const cat = await fetchCatalogState();
+  if (Array.isArray(cat.promos)) {
+    try {
+      localStorage.setItem(LOCAL_PROMOS_KEY, JSON.stringify(cat.promos));
+    } catch {}
+    return cat.promos;
+  }
+  try {
+    const cached = localStorage.getItem(LOCAL_PROMOS_KEY);
+    if (cached) return JSON.parse(cached);
+  } catch {}
+  return [];
 };
 
 export const savePromo = async (promo: Omit<PromoCode, 'id'>, id?: string) => {
-  if (id) {
-    await updateDoc(doc(db, "promos", id), promo as any);
-  } else {
-    await addDoc(collection(db, "promos"), promo);
-  }
+  const current = await getPromos();
+  const targetId = id || promo.code || `promo_${Date.now()}`;
+  const updatedItem: PromoCode = { ...promo, id: targetId };
+  const idx = current.findIndex(p => p.id === targetId || p.code === promo.code);
+  const next = idx >= 0
+    ? current.map((p, i) => (i === idx ? updatedItem : p))
+    : [...current, updatedItem];
+
+  try {
+    localStorage.setItem(LOCAL_PROMOS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ promos: next });
 };
 
 export const deletePromo = async (id: string) => {
-  await deleteDoc(doc(db, "promos", id));
+  const current = await getPromos();
+  const next = current.filter(p => p.id !== id && p.code !== id);
+  try {
+    localStorage.setItem(LOCAL_PROMOS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ promos: next });
 };
 
 export const getAllOrders = async (): Promise<Order[]> => {
-  const ordersRef = collection(db, "global_orders");
-  const q = query(ordersRef, orderBy("createdAt", "desc"), limit(300));
-  const snap = await getDocs(q);
-  return snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as Order[];
+  const orderMap = new Map<string, Order>();
+  const deleted = getDeletedOrderIds();
+
+  getLocalCachedOrders().forEach(o => {
+    if (o.id && !deleted.has(o.id)) orderMap.set(o.id, o);
+  });
+
+  try {
+    const res = await fetch('/api/orders');
+    if (res.ok) {
+      const serverOrders: Order[] = await res.json();
+      if (Array.isArray(serverOrders)) {
+        serverOrders.forEach(o => {
+          if (o?.id && !deleted.has(o.id)) {
+            orderMap.set(o.id, { ...orderMap.get(o.id), ...o });
+          }
+        });
+      }
+    }
+  } catch {}
+
+  return Array.from(orderMap.values()).sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
 };
 
 export const updateOrderStatus = async (orderId: string, status: string) => {
@@ -597,31 +701,15 @@ export const updateOrderStatus = async (orderId: string, status: string) => {
     if (target) {
       saveLocalCachedOrder({ ...target, status });
     }
-    fetch(`/api/orders/${orderId}`, {
+    await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status })
-    }).catch(() => {});
+      body: JSON.stringify({ status }),
+    });
   } catch {}
-  try {
-    const orderRef = doc(db, "global_orders", orderId);
-    await updateDoc(orderRef, { status });
-  } catch (e) {
-    console.warn("Aviso ao atualizar status no Firestore:", e);
-  }
 };
 
-import { onSnapshot } from "firebase/firestore";
-import { MENU_ITEMS } from "../data";
-import {
-  StoreHoursSettings,
-  DEFAULT_STORE_HOURS,
-  setCachedStoreHours,
-  getCachedStoreHours,
-} from "./storeHours";
-
 export const getStoreHoursSettings = async (): Promise<StoreHoursSettings> => {
-  // 1. Tenta carregar do backend local (/api/store-hours)
   try {
     const res = await fetch('/api/store-hours');
     if (res.ok) {
@@ -632,27 +720,7 @@ export const getStoreHoursSettings = async (): Promise<StoreHoursSettings> => {
         return merged;
       }
     }
-  } catch (_) {}
-
-  // 2. Tenta Firestore
-  try {
-    const docRef = doc(db, "settings", "store_hours");
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      const hasOldHours = Array.isArray(data.schedule) && data.schedule.some((d: any) => d.closeTime === '23:45' || d.closeTime === '23:59');
-      const merged = { 
-        ...DEFAULT_STORE_HOURS, 
-        ...data,
-        schedule: hasOldHours ? DEFAULT_STORE_HOURS.schedule : (data.schedule || DEFAULT_STORE_HOURS.schedule),
-        mode: (data.mode === 'open' && !data.updatedAtMs) ? 'auto' : (data.mode || 'auto')
-      } as StoreHoursSettings;
-      setCachedStoreHours(merged);
-      return merged;
-    }
-  } catch (e) {
-    // Silencia erro se Firestore estiver offline ou com cota excedida
-  }
+  } catch {}
   return getCachedStoreHours();
 };
 
@@ -666,74 +734,50 @@ export const saveStoreHoursSettings = async (settings: StoreHoursSettings) => {
     localStorage.setItem("nickel_simular_segunda", payload.mode === "closed" ? "true" : "false");
   } catch {}
 
-  // 1. Persiste imediatamente no servidor local (/api/store-hours)
   try {
     await fetch('/api/store-hours', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
     });
-  } catch (_) {}
-
-  // 2. Tenta persistir no Firestore se disponível
-  try {
-    const docRef = doc(db, "settings", "store_hours");
-    await setDoc(docRef, payload, { merge: true });
-  } catch (e) {
-    console.warn("Firestore offline/cota ao salvar horários, mantido local e no servidor:", e);
-  }
+  } catch {}
+  window.dispatchEvent(new CustomEvent('nickel-settings-updated'));
 };
 
 export const subscribeToStoreHours = (callback: (settings: StoreHoursSettings) => void) => {
-  // Polling leve no backend do servidor para sincronizar status entre abas e dispositivos
+  callback(getCachedStoreHours());
+
   const fetchServerHours = async () => {
     try {
       const res = await fetch('/api/store-hours');
       if (res.ok) {
         const data = await res.json();
         if (data && data.schedule) {
-          const merged = { ...DEFAULT_STORE_HOURS, ...data } as StoreHoursSettings;
+          const hasOldHours = Array.isArray(data.schedule) && data.schedule.some((d: any) => d.closeTime === '23:45' || d.closeTime === '23:59');
+          const merged = {
+            ...DEFAULT_STORE_HOURS,
+            ...data,
+            schedule: hasOldHours ? DEFAULT_STORE_HOURS.schedule : (data.schedule || DEFAULT_STORE_HOURS.schedule),
+            mode: (data.mode === 'open' && !data.updatedAtMs) ? 'auto' : (data.mode || 'auto'),
+          } as StoreHoursSettings;
           setCachedStoreHours(merged);
+          try {
+            localStorage.setItem("nickel_simular_segunda", merged.mode === "closed" ? "true" : "false");
+          } catch {}
           callback(merged);
         }
       }
-    } catch (_) {}
+    } catch {}
   };
 
   fetchServerHours();
   const intervalId = setInterval(fetchServerHours, 8000);
-
-  const docRef = doc(db, "settings", "store_hours");
-  const unsubscribe = onSnapshot(
-    docRef,
-    (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        const hasOldHours = Array.isArray(data.schedule) && data.schedule.some((d: any) => d.closeTime === '23:45' || d.closeTime === '23:59');
-        const merged = { 
-          ...DEFAULT_STORE_HOURS, 
-          ...data,
-          schedule: hasOldHours ? DEFAULT_STORE_HOURS.schedule : (data.schedule || DEFAULT_STORE_HOURS.schedule),
-          mode: (data.mode === 'open' && !data.updatedAtMs) ? 'auto' : (data.mode || 'auto')
-        } as StoreHoursSettings;
-        setCachedStoreHours(merged);
-        try {
-          localStorage.setItem("nickel_simular_segunda", merged.mode === "closed" ? "true" : "false");
-        } catch {}
-        callback(merged);
-      } else {
-        const cached = getCachedStoreHours();
-        callback(cached);
-      }
-    },
-    () => {
-      callback(getCachedStoreHours());
-    }
-  );
+  const onSettingsUpdate = () => callback(getCachedStoreHours());
+  window.addEventListener('nickel-settings-updated', onSettingsUpdate);
 
   return () => {
     clearInterval(intervalId);
-    unsubscribe();
+    window.removeEventListener('nickel-settings-updated', onSettingsUpdate);
   };
 };
 
@@ -749,7 +793,6 @@ export const sortMenuItemsForTodos = (items: Product[]): Product[] => {
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '');
 
-    // 1. Lanches Autorais (ordem exata)
     if (id === '31' || name.includes('olympus')) return 0;
     if (id === '32' || name.includes('magma')) return 1;
     if (id === '33' || name.includes('cemuche') || name.includes('semushi')) return 2;
@@ -757,20 +800,14 @@ export const sortMenuItemsForTodos = (items: Product[]): Product[] => {
     if (id === '35' || name.includes('bomba')) return 4;
     if (id === '36' || (name.includes('prime') && cat !== 'bebidas' && !cat.includes('porc'))) return 5;
 
-    // 2. Combos (ordem exata)
     if (id === 'c1' || name.includes('combo familia')) return 10;
     if (id === 'c2' || name.includes('combo kids')) return 11;
     if (id === 'c3' || name.includes('nickel trio')) return 12;
     if (id === 'c4' || name.includes('combo casal')) return 13;
     if (cat === 'combos' || cat.includes('combo') || /^c\d+$/.test(id) || name.includes('combo') || name.includes('trio')) return 14;
 
-    // 5. Líquidos / Bebidas
     if (cat === 'bebidas' || cat.includes('bebida') || /^b(_|\d+)/.test(id)) return 40;
-
-    // 4. Batatas e Porções
     if (cat.includes('porc') || /^p\d+$/.test(id) || name.includes('batata') || name.includes('porcao')) return 30;
-
-    // 3. Outros Lanches (Xis, Strogonoff, Cachorro Quente, etc.)
     if (name.includes('cachorro')) return 21;
     return 20;
   };
@@ -779,118 +816,93 @@ export const sortMenuItemsForTodos = (items: Product[]): Product[] => {
 };
 
 export const subscribeToProducts = (callback: (products: Product[]) => void) => {
-  const productsRef = collection(db, "products");
-  return onSnapshot(productsRef, (snap) => {
-    if (snap.empty) {
-      callback(sortMenuItemsForTodos(MENU_ITEMS));
-      return;
-    }
-    const firestoreMap = new Map(snap.docs.map(d => [d.id, { ...d.data(), id: d.id } as Product]));
-    
-    // Combine MENU_ITEMS preserving canonical order, updating with Firestore data (including paused state, price, description, extras)
-    const merged = MENU_ITEMS.map(item => {
-      const fromDb = firestoreMap.get(item.id!);
-      if (!fromDb) return item;
-      return {
-        ...item,
-        ...fromDb,
-        image: fromDb.image || item.image,
-        price: fromDb.price ?? item.price,
-        paused: Boolean(fromDb.paused),
-      };
-    });
-
-    // Also include any dynamically added products from Firestore
-    const menuItemIds = new Set(MENU_ITEMS.map(i => i.id));
-    for (const d of snap.docs) {
-      if (d.id === 'teste_pagamento_10cts' || d.id === 'teste_pix_1real') {
-        deleteDoc(d.ref).catch(() => {});
-        continue;
-      }
-      if (!menuItemIds.has(d.id)) {
-        merged.push({ ...d.data(), id: d.id } as Product);
-      }
-    }
-
-    const finalProducts = sortMenuItemsForTodos(
-      merged.filter(p => p.id !== 'teste_pagamento_10cts' && p.id !== 'teste_pix_1real')
-    );
+  const emitLocal = () => {
     try {
-      localStorage.setItem('nickel_cached_products', JSON.stringify(finalProducts));
-    } catch {}
-    callback(finalProducts);
-  }, () => {
-    try {
-      const cached = localStorage.getItem('nickel_cached_products');
+      const cached = localStorage.getItem(LOCAL_PRODUCTS_KEY);
       if (cached) {
-        const parsed: Product[] = JSON.parse(cached).filter((p: any) => p.id !== 'teste_pagamento_10cts' && p.id !== 'teste_pix_1real');
-        const cachedIds = new Set(parsed.map(p => p.id));
-        const missing = MENU_ITEMS.filter(m => !cachedIds.has(m.id));
-        callback(sortMenuItemsForTodos([...missing, ...parsed]));
+        callback(mergeProductsWithDefaults(JSON.parse(cached)));
         return;
       }
     } catch {}
     callback(sortMenuItemsForTodos(MENU_ITEMS));
-  });
+  };
+
+  emitLocal();
+
+  const syncFromServer = async () => {
+    const list = await getProducts();
+    callback(list);
+  };
+  syncFromServer();
+
+  const pollId = setInterval(syncFromServer, 15000);
+  window.addEventListener('nickel-catalog-updated', emitLocal);
+
+  return () => {
+    clearInterval(pollId);
+    window.removeEventListener('nickel-catalog-updated', emitLocal);
+  };
 };
 
 export const subscribeToPromos = (callback: (promos: PromoCode[]) => void) => {
-  const promosRef = collection(db, "promos");
-  return onSnapshot(promosRef, (snap) => {
-    const list = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as PromoCode[];
+  const emitLocal = () => {
     try {
-      localStorage.setItem('nickel_cached_promos', JSON.stringify(list));
-    } catch {}
-    callback(list);
-  }, () => {
-    try {
-      const cached = localStorage.getItem('nickel_cached_promos');
+      const cached = localStorage.getItem(LOCAL_PROMOS_KEY);
       if (cached) {
         callback(JSON.parse(cached));
         return;
       }
     } catch {}
     callback([]);
-  });
+  };
+
+  emitLocal();
+
+  const syncFromServer = async () => {
+    const list = await getPromos();
+    callback(list);
+  };
+  syncFromServer();
+
+  const pollId = setInterval(syncFromServer, 20000);
+  window.addEventListener('nickel-catalog-updated', emitLocal);
+
+  return () => {
+    clearInterval(pollId);
+    window.removeEventListener('nickel-catalog-updated', emitLocal);
+  };
 };
 
 export const subscribeToOrder = (orderId: string, callback: (order: Order) => void) => {
-  const orderRef = doc(db, "global_orders", orderId);
-  const unsubFirestore = onSnapshot(orderRef, (docSnap) => {
-    if (docSnap.exists()) {
-      const data = { id: docSnap.id, ...docSnap.data() } as Order;
-      saveLocalCachedOrder(data);
-      callback(data);
-    }
-  }, () => {
-    const local = getLocalCachedOrders().find(o => o.id === orderId);
-    if (local) callback(local);
-  });
-
-  // Escuta atualizações locais disparadas no navegador
-  const handleLocalUpdate = () => {
+  const emitLocal = () => {
     const local = getLocalCachedOrders().find(o => o.id === orderId);
     if (local) callback(local);
   };
-  window.addEventListener('nickel-orders-updated', handleLocalUpdate);
 
-  // Sincronização periódica com a API do servidor (garante atualização entre abas e dispositivos)
-  const pollTimer = setInterval(async () => {
+  emitLocal();
+  window.addEventListener('nickel-orders-updated', emitLocal);
+  window.addEventListener('storage', emitLocal);
+
+  const pollServer = async () => {
     try {
       const res = await fetch('/api/orders');
       if (res.ok) {
         const orders: Order[] = await res.json();
-        const found = orders.find(o => o.id === orderId);
+        const found = Array.isArray(orders) ? orders.find(o => o?.id === orderId) : undefined;
         if (found) {
+          saveLocalCachedOrder(found);
           callback(found);
         }
       }
-    } catch (_) {}
-  }, 2500);
+    } catch {}
+  };
+
+  pollServer();
+  const pollTimer = setInterval(pollServer, 2500);
 
   return () => {
-    unsubFirestore();
-    window.removeEventListener('nickel-orders-updated', handleLocalUpdate);
+    window.removeEventListener('nickel-orders-updated', emitLocal);
+    window.removeEventListener('storage', emitLocal);
     clearInterval(pollTimer);
   };
 };
@@ -908,6 +920,8 @@ export const subscribeToAllOrders = (callback: (orders: Order[]) => void) => {
   };
 
   const notify = () => {
+    const deleted = getDeletedOrderIds();
+    deleted.forEach(id => orderMap.delete(id));
     const list = Array.from(orderMap.values()).sort((a, b) => {
       const timeA = getSortTime(a.createdAt);
       const timeB = getSortTime(b.createdAt);
@@ -915,169 +929,86 @@ export const subscribeToAllOrders = (callback: (orders: Order[]) => void) => {
       return (b.orderNumber || 0) - (a.orderNumber || 0);
     });
     try {
-      localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(list.slice(0, 100)));
+      localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(list.slice(0, 150)));
     } catch {}
     callback(list);
   };
 
-  // 1. Carrega imediatamente os pedidos em cache local
   const initialLocal = getLocalCachedOrders();
   initialLocal.forEach(o => {
     if (o.id) orderMap.set(o.id, o);
   });
-  if (orderMap.size > 0) notify();
+  notify();
 
-  // 2. Sincroniza pedidos locais não enviados para o servidor
   if (initialLocal.length > 0) {
     fetch('/api/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(initialLocal)
+      body: JSON.stringify(initialLocal),
     }).catch(() => {});
   }
 
-  // 3. Busca pedidos do servidor imediatamente e inicia polling em tempo real
   const fetchServerOrders = async () => {
     try {
       const res = await fetch('/api/orders');
       if (res.ok) {
         const serverOrders: Order[] = await res.json();
+        const deleted = getDeletedOrderIds();
         let changed = false;
         serverOrders.forEach(o => {
-          if (!o.id) return;
+          if (!o?.id || deleted.has(o.id)) return;
           const existing = orderMap.get(o.id);
           if (!existing || JSON.stringify(existing) !== JSON.stringify(o)) {
             orderMap.set(o.id, { ...existing, ...o });
             changed = true;
           }
         });
-        if (changed || orderMap.size === 0) {
+        if (changed) {
           notify();
         }
       }
-    } catch (_) {}
+    } catch {}
   };
-  fetchServerOrders();
-  const pollInterval = setInterval(fetchServerOrders, 2000);
 
-  // 4. Escuta eventos locais na mesma aba ou em abas diferentes
+  fetchServerOrders();
+  const pollInterval = setInterval(fetchServerOrders, 2500);
+
   const onLocalUpdate = () => {
     const fresh = getLocalCachedOrders();
+    const deleted = getDeletedOrderIds();
+    deleted.forEach(id => orderMap.delete(id));
     fresh.forEach(o => {
-      if (o.id) orderMap.set(o.id, { ...orderMap.get(o.id), ...o });
+      if (o.id && !deleted.has(o.id)) {
+        orderMap.set(o.id, { ...orderMap.get(o.id), ...o });
+      }
     });
     notify();
   };
   window.addEventListener('nickel-orders-updated', onLocalUpdate);
   window.addEventListener('storage', onLocalUpdate);
 
-  // 5. Camada Firestore em tempo real
-  let unsubFirestore = () => {};
-  try {
-    const ordersRef = collection(db, "global_orders");
-    const q = query(ordersRef, orderBy("createdAt", "desc"), limit(50));
-    unsubFirestore = onSnapshot(q, (snap) => {
-      snap.docs.forEach(doc => {
-        const remote = { ...doc.data(), id: doc.id } as Order;
-        orderMap.set(remote.id!, remote);
-      });
-      notify();
-    }, (err) => {
-      console.warn("Aviso na escuta de pedidos do Firestore (mantendo servidor e cache ativo):", err);
-    });
-  } catch (err) {
-    console.warn("Erro ao inicializar escuta do Firestore:", err);
-  }
-
   return () => {
     clearInterval(pollInterval);
     window.removeEventListener('nickel-orders-updated', onLocalUpdate);
     window.removeEventListener('storage', onLocalUpdate);
-    unsubFirestore();
   };
 };
 
-export const seedDatabase = async (initialProducts: Product[], initialPromos: { [key: string]: number }) => {
-  const TARGET_VERSION = 27;
+export const seedDatabase = async (_initialProducts: Product[], initialPromos: { [key: string]: number }) => {
   try {
-    if (localStorage.getItem('nickel_seed_version') === String(TARGET_VERSION)) {
-      return;
+    if (localStorage.getItem('nickel_seed_version') === '28') return;
+    const cat = await fetchCatalogState();
+    if (!cat.promos && initialPromos && Object.keys(initialPromos).length > 0) {
+      const promosList: PromoCode[] = Object.entries(initialPromos).map(([code, discount]) => ({
+        id: code,
+        code,
+        discount,
+      }));
+      localStorage.setItem(LOCAL_PROMOS_KEY, JSON.stringify(promosList));
+      await persistCatalogState({ promos: promosList });
     }
-
-    const productsRef = collection(db, "products");
-    const promosRef = collection(db, "promos");
-    const metaRef = doc(db, "system", "metadata");
-    
-    const metaSnap = await getDoc(metaRef);
-    const currentVersion = metaSnap.exists() ? metaSnap.data().seedVersion : 0;
-    if (currentVersion >= TARGET_VERSION) {
-      localStorage.setItem('nickel_seed_version', String(TARGET_VERSION));
-      return;
-    }
-  
-    const productsSnap = await getDocs(productsRef);
-    const existingDocs = new Map(productsSnap.docs.map(d => [d.id, d.data()]));
-    
-    // Ensure obsolete test products are removed from Firestore
-    try {
-      await deleteDoc(doc(db, "products", "teste_pagamento_10cts"));
-      await deleteDoc(doc(db, "products", "teste_pix_1real"));
-    } catch {
-      // ignore
-    }
-
-    if (currentVersion < TARGET_VERSION || productsSnap.empty) {
-      for (const p of initialProducts) {
-        try {
-          const existing = existingDocs.get(p.id!);
-          const preservedPaused = existing && typeof existing.paused === 'boolean' ? existing.paused : false;
-          await setDoc(doc(db, "products", p.id!), { ...p, paused: preservedPaused }, { merge: true });
-        } catch (_) {}
-      }
-      try {
-        await setDoc(doc(db, "settings", "payments"), {
-          onlinePaymentsEnabled: true,
-          pix: {
-            ...DEFAULT_PAYMENT_SETTINGS.pix,
-            enabled: true
-          },
-          cardOnline: {
-            ...DEFAULT_PAYMENT_SETTINGS.cardOnline,
-            enabled: true,
-            acceptCredit: true,
-            acceptDebit: true
-          }
-        }, { merge: true });
-      } catch (_) {}
-      try {
-        await setDoc(doc(db, "settings", "store_hours"), {
-          mode: 'auto',
-          closedTitle: 'Loja Fechada no Momento',
-          closedDescription: 'Nosso horário de funcionamento é das 18:30 às 22:30. Faça seu pedido assim que abrirmos!',
-          bannerText: '⏰ LOJA FECHADA NO MOMENTO • ATENDIMENTO DAS 18:30 ÀS 22:30',
-          schedule: DEFAULT_STORE_HOURS.schedule,
-          updatedAtMs: Date.now()
-        }, { merge: true });
-        setCachedStoreHours({
-          ...DEFAULT_STORE_HOURS,
-          updatedAtMs: Date.now()
-        });
-      } catch (_) {}
-      try {
-        await setDoc(metaRef, { seedVersion: TARGET_VERSION }, { merge: true });
-        localStorage.setItem('nickel_seed_version', String(TARGET_VERSION));
-      } catch (_) {}
-    }
-    
-    const promosSnap = await getDocs(promosRef);
-    if (promosSnap.empty) {
-      for (const [code, discount] of Object.entries(initialPromos)) {
-        await setDoc(doc(db, "promos", code), { code, discount }).catch(() => {});
-      }
-    }
-  } catch (_) {
-    // Silencia erro caso a cota diária gratuita do Firestore tenha sido atingida
-  }
+    localStorage.setItem('nickel_seed_version', '28');
+  } catch {}
 };
 
 export interface SiteSettings {
@@ -1087,48 +1018,71 @@ export interface SiteSettings {
   heroSubtitle: string;
 }
 
+const DEFAULT_SITE_SETTINGS: SiteSettings = {
+  heroVideoUrl: '/videobackground.mp4',
+  heroTitle: 'O MELHOR XIS E CACHORRO-QUENTE',
+  heroSubtitle: 'Sabor de verdade que mata a sua fome e te deixa com gostinho de quero mais.',
+};
+
 export const getSiteSettings = async (): Promise<SiteSettings> => {
   try {
-    const docRef = doc(db, 'settings', 'main');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      return snap.data() as SiteSettings;
+    const res = await fetch('/api/site-settings');
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data === 'object' && data.heroTitle) {
+        const merged = { ...DEFAULT_SITE_SETTINGS, ...data };
+        try {
+          localStorage.setItem(LOCAL_SITE_SETTINGS_KEY, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      }
     }
-  } catch (e) {
-    console.error(e);
-  }
-  return {
-    heroVideoUrl: '/videobackground.mp4',
-    heroTitle: 'O MELHOR XIS E CACHORRO-QUENTE',
-    heroSubtitle: 'Sabor de verdade que mata a sua fome e te deixa com gostinho de quero mais.'
-  };
+  } catch {}
+  try {
+    const cached = localStorage.getItem(LOCAL_SITE_SETTINGS_KEY);
+    if (cached) return { ...DEFAULT_SITE_SETTINGS, ...JSON.parse(cached) };
+  } catch {}
+  return DEFAULT_SITE_SETTINGS;
 };
 
 export const saveSiteSettings = async (settings: SiteSettings) => {
   try {
-    const docRef = doc(db, 'settings', 'main');
-    await setDoc(docRef, settings);
+    localStorage.setItem(LOCAL_SITE_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {}
+  try {
+    await fetch('/api/site-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
   } catch (e) {
     console.error(e);
   }
+  window.dispatchEvent(new CustomEvent('nickel-settings-updated'));
 };
 
 export const subscribeToSettings = (callback: (settings: SiteSettings) => void) => {
-  const defaultSettings: SiteSettings = {
-    heroVideoUrl: '/videobackground.mp4',
-    heroTitle: 'O MELHOR XIS E CACHORRO-QUENTE',
-    heroSubtitle: 'Sabor de verdade que mata a sua fome e te deixa com gostinho de quero mais.'
+  const emitLocal = () => {
+    try {
+      const cached = localStorage.getItem(LOCAL_SITE_SETTINGS_KEY);
+      if (cached) {
+        callback({ ...DEFAULT_SITE_SETTINGS, ...JSON.parse(cached) });
+        return;
+      }
+    } catch {}
+    callback(DEFAULT_SITE_SETTINGS);
   };
-  const docRef = doc(db, 'settings', 'main');
-  return onSnapshot(docRef, (snap) => {
-    if (snap.exists()) {
-      callback(snap.data() as SiteSettings);
-    } else {
-      callback(defaultSettings);
-    }
-  }, () => {
-    callback(defaultSettings);
-  });
+
+  emitLocal();
+  const sync = async () => callback(await getSiteSettings());
+  sync();
+  const pollId = setInterval(sync, 20000);
+  window.addEventListener('nickel-settings-updated', emitLocal);
+
+  return () => {
+    clearInterval(pollId);
+    window.removeEventListener('nickel-settings-updated', emitLocal);
+  };
 };
 
 export interface Banner {
@@ -1138,81 +1092,90 @@ export interface Banner {
   description: string;
 }
 
+const DEFAULT_BANNERS: Banner[] = [
+  {
+    id: '1',
+    image: "/images/comboloucura.jpg",
+    title: "Promoção Loucura",
+    description: "4 X-Especiais por R$ 90 + Refri 2L Charrua",
+  },
+];
+
 export const getBanners = async (): Promise<Banner[]> => {
-  try {
-    const q = query(collection(db, 'banners'));
-    const querySnapshot = await getDocs(q);
-    const banners: Banner[] = [];
-    querySnapshot.forEach((doc) => {
-      banners.push({ id: doc.id, ...doc.data() } as Banner);
-    });
-    return banners;
-  } catch (_) {
-    return [];
+  const cat = await fetchCatalogState();
+  if (Array.isArray(cat.banners) && cat.banners.length > 0) {
+    try {
+      localStorage.setItem(LOCAL_BANNERS_KEY, JSON.stringify(cat.banners));
+    } catch {}
+    return cat.banners;
   }
+  try {
+    const cached = localStorage.getItem(LOCAL_BANNERS_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {}
+  return DEFAULT_BANNERS;
 };
 
 export const saveBanner = async (banner: Banner, id?: string) => {
+  const current = await getBanners();
+  const targetId = id || `ban_${Date.now()}`;
+  const updated = { ...banner, id: targetId };
+  const idx = current.findIndex(b => b.id === targetId);
+  const next = idx >= 0 ? current.map((b, i) => (i === idx ? updated : b)) : [...current, updated];
   try {
-    if (id) {
-      await updateDoc(doc(db, 'banners', id), banner as any);
-      return id;
-    } else {
-      const docRef = await addDoc(collection(db, 'banners'), banner);
-      return docRef.id;
-    }
-  } catch (e) {
-    console.warn("Aviso ao salvar banner:", e);
-    throw e;
-  }
+    localStorage.setItem(LOCAL_BANNERS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ banners: next });
+  return targetId;
 };
 
 export const deleteBanner = async (id: string) => {
+  const current = await getBanners();
+  const next = current.filter(b => b.id !== id);
   try {
-    await deleteDoc(doc(db, 'banners', id));
-  } catch (e) {
-    console.warn("Aviso ao excluir banner:", e);
-    throw e;
-  }
+    localStorage.setItem(LOCAL_BANNERS_KEY, JSON.stringify(next));
+  } catch {}
+  await persistCatalogState({ banners: next });
 };
 
 export const subscribeToBanners = (callback: (banners: Banner[]) => void) => {
-  const defaultBanners: Banner[] = [
-    {
-      id: '1',
-      image: "/images/comboloucura.jpg",
-      title: "Promoção Loucura",
-      description: "4 X-Especiais por R$ 90 + Refri 2L Charrua"
-    }
-  ];
-  const q = query(collection(db, 'banners'));
-  return onSnapshot(q, (querySnapshot) => {
-    const banners: Banner[] = [];
-    querySnapshot.forEach((doc) => {
-      banners.push({ id: doc.id, ...doc.data() } as Banner);
-    });
-    if (banners.length === 0) {
-      callback(defaultBanners);
-    } else {
-      callback(banners);
-    }
-  }, () => {
-    callback(defaultBanners);
-  });
+  const emitLocal = () => {
+    try {
+      const cached = localStorage.getItem(LOCAL_BANNERS_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          callback(parsed);
+          return;
+        }
+      }
+    } catch {}
+    callback(DEFAULT_BANNERS);
+  };
+
+  emitLocal();
+  const sync = async () => callback(await getBanners());
+  sync();
+  const pollId = setInterval(sync, 20000);
+  window.addEventListener('nickel-catalog-updated', emitLocal);
+
+  return () => {
+    clearInterval(pollId);
+    window.removeEventListener('nickel-catalog-updated', emitLocal);
+  };
 };
 
 export const deleteOrder = async (orderId: string) => {
+  markOrderDeletedLocally(orderId);
   try {
     const remaining = getLocalCachedOrders().filter(o => o.id !== orderId);
     localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(remaining));
     window.dispatchEvent(new CustomEvent('nickel-orders-updated'));
-    fetch(`/api/orders/${orderId}`, { method: 'DELETE' }).catch(() => {});
+    await fetch(`/api/orders/${encodeURIComponent(orderId)}`, { method: 'DELETE' });
   } catch {}
-  try {
-    await deleteDoc(doc(db, 'global_orders', orderId));
-  } catch (e) {
-    console.warn("Aviso ao remover pedido no Firestore:", e);
-  }
 };
 
 export const saveOrderAdmin = async (orderId: string, updates: Partial<Order>) => {
@@ -1222,26 +1185,31 @@ export const saveOrderAdmin = async (orderId: string, updates: Partial<Order>) =
     if (target) {
       saveLocalCachedOrder({ ...target, ...updates });
     }
-    fetch(`/api/orders/${orderId}`, {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updates)
-    }).catch(() => {});
-  } catch {}
-  try {
-    await updateDoc(doc(db, 'global_orders', orderId), cleanObjectForFirestore(updates));
+      body: JSON.stringify(updates),
+    });
+    if (res.status === 404 && target) {
+      await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...target, ...updates }),
+      });
+    }
     if (updates.isPaid === true || updates.paymentStatus === 'pago') {
-      try {
-        await setDoc(doc(db, "settings", "print_signal"), {
+      await fetch('/api/print-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           latestOrderId: orderId,
-          orderNumber: updates.orderNumber || 1,
+          orderNumber: updates.orderNumber || target?.orderNumber || 1,
           isPaid: true,
-          updatedAtMs: Date.now()
-        }, { merge: true });
-      } catch (_) {}
+        }),
+      }).catch(() => {});
     }
   } catch (e) {
-    console.warn("Aviso ao atualizar pedido no Firestore:", e);
+    console.warn("Aviso ao atualizar pedido:", e);
   }
 };
 
@@ -1290,7 +1258,7 @@ export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
     key: '54999598389',
     merchantName: 'NICKEL LANCHES',
     merchantCity: 'PASSO FUNDO',
-    instructions: 'A chave PIX é o próprio número de WhatsApp da lanchonete: (54) 99959-8389.'
+    instructions: 'A chave PIX é o próprio número de WhatsApp da lanchonete: (54) 99959-8389.',
   },
   cardOnline: {
     enabled: true,
@@ -1298,7 +1266,7 @@ export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
     acceptCredit: true,
     acceptDebit: true,
     instructions: 'Pagamento rápido e seguro com Cartão de Crédito ou Débito.',
-    customNote: 'Aceitamos as principais bandeiras: Visa, Mastercard, Elo e Hipercard.'
+    customNote: 'Aceitamos as principais bandeiras: Visa, Mastercard, Elo e Hipercard.',
   },
   bankAccount: {
     enabled: false,
@@ -1308,60 +1276,79 @@ export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
     accountType: 'corrente',
     holderName: 'Braian Kleber Camargo',
     holderDocument: '',
-    instructions: 'Faça a transferência com o valor exato do seu pedido e anexe o comprovante com agência e conta.'
+    instructions: 'Faça a transferência com o valor exato do seu pedido e anexe o comprovante com agência e conta.',
   },
-  generalNotes: 'Após realizar o pagamento online, envie seu pedido pelo WhatsApp com a confirmação.'
+  generalNotes: 'Após realizar o pagamento online, envie seu pedido pelo WhatsApp com a confirmação.',
 };
+
+const mergePaymentSettings = (data: any): PaymentSettings => ({
+  ...DEFAULT_PAYMENT_SETTINGS,
+  ...data,
+  pix: { ...DEFAULT_PAYMENT_SETTINGS.pix, ...(data?.pix || {}) },
+  cardOnline: { ...DEFAULT_PAYMENT_SETTINGS.cardOnline, ...(data?.cardOnline || {}) },
+  bankAccount: { ...DEFAULT_PAYMENT_SETTINGS.bankAccount, ...(data?.bankAccount || {}) },
+});
 
 export const getPaymentSettings = async (): Promise<PaymentSettings> => {
   try {
-    const docRef = doc(db, 'settings', 'payments');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      return {
-        ...DEFAULT_PAYMENT_SETTINGS,
-        ...data,
-        pix: { ...DEFAULT_PAYMENT_SETTINGS.pix, ...(data.pix || {}) },
-        cardOnline: { ...DEFAULT_PAYMENT_SETTINGS.cardOnline, ...(data.cardOnline || {}) },
-        bankAccount: { ...DEFAULT_PAYMENT_SETTINGS.bankAccount, ...(data.bankAccount || {}) },
-      } as PaymentSettings;
+    const res = await fetch('/api/payment-settings');
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        const merged = mergePaymentSettings(data);
+        try {
+          localStorage.setItem(LOCAL_PAYMENT_SETTINGS_KEY, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      }
     }
-  } catch (e) {
-    console.error("Error getting payment settings: ", e);
-  }
+  } catch {}
+  try {
+    const cached = localStorage.getItem(LOCAL_PAYMENT_SETTINGS_KEY);
+    if (cached) return mergePaymentSettings(JSON.parse(cached));
+  } catch {}
   return DEFAULT_PAYMENT_SETTINGS;
 };
 
 export const savePaymentSettings = async (settings: PaymentSettings) => {
   try {
-    const docRef = doc(db, 'settings', 'payments');
-    await setDoc(docRef, settings, { merge: true });
+    localStorage.setItem(LOCAL_PAYMENT_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {}
+  try {
+    await fetch('/api/payment-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
   } catch (e) {
     console.error("Error saving payment settings: ", e);
     throw e;
   }
+  window.dispatchEvent(new CustomEvent('nickel-settings-updated'));
 };
 
 export const subscribeToPaymentSettings = (callback: (settings: PaymentSettings) => void) => {
-  const docRef = doc(db, 'settings', 'payments');
-  return onSnapshot(docRef, (snap) => {
-    if (snap.exists()) {
-      const data = snap.data();
-      callback({
-        ...DEFAULT_PAYMENT_SETTINGS,
-        ...data,
-        pix: { ...DEFAULT_PAYMENT_SETTINGS.pix, ...(data.pix || {}) },
-        cardOnline: { ...DEFAULT_PAYMENT_SETTINGS.cardOnline, ...(data.cardOnline || {}) },
-        bankAccount: { ...DEFAULT_PAYMENT_SETTINGS.bankAccount, ...(data.bankAccount || {}) },
-      } as PaymentSettings);
-    } else {
-      callback(DEFAULT_PAYMENT_SETTINGS);
-    }
-  }, (err) => {
-    console.warn("Erro ao escutar configurações de pagamento:", err);
+  const emitLocal = () => {
+    try {
+      const cached = localStorage.getItem(LOCAL_PAYMENT_SETTINGS_KEY);
+      if (cached) {
+        callback(mergePaymentSettings(JSON.parse(cached)));
+        return;
+      }
+    } catch {}
     callback(DEFAULT_PAYMENT_SETTINGS);
-  });
+  };
+
+  emitLocal();
+  const sync = async () => callback(await getPaymentSettings());
+  sync();
+  const pollId = setInterval(sync, 20000);
+  window.addEventListener('nickel-settings-updated', emitLocal);
+
+  return () => {
+    clearInterval(pollId);
+    window.removeEventListener('nickel-settings-updated', emitLocal);
+  };
 };
 
 export interface PrinterSettings {
@@ -1397,7 +1384,7 @@ export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
   beepOnPrint: false,
   charsPerLine: 48,
   fontSize: 'medium',
-  printCopies: 1,
+  printCopies: 2,
   printHeader: 'NICKEL LANCHES',
   printSubHeader: 'Delivery de Verdade!',
   printPhone: '(54) 99959-8389',
@@ -1409,62 +1396,69 @@ export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
   showDeliveryAddress: true,
   showItemObservations: true,
   showPaymentDetails: true,
-  feedLines: 4
+  feedLines: 4,
 };
 
 export const getPrinterSettings = async (): Promise<PrinterSettings> => {
   try {
-    const docRef = doc(db, 'settings', 'printer');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      return { ...DEFAULT_PRINTER_SETTINGS, ...snap.data() } as PrinterSettings;
+    const res = await fetch('/api/printer-settings');
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        const merged = { ...DEFAULT_PRINTER_SETTINGS, ...data } as PrinterSettings;
+        try {
+          localStorage.setItem(LOCAL_PRINTER_SETTINGS_KEY, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      }
     }
-  } catch (e) {
-    console.error("Erro ao buscar configurações de impressora:", e);
-  }
+  } catch {}
+  try {
+    const cached = localStorage.getItem(LOCAL_PRINTER_SETTINGS_KEY);
+    if (cached) return { ...DEFAULT_PRINTER_SETTINGS, ...JSON.parse(cached) } as PrinterSettings;
+  } catch {}
   return DEFAULT_PRINTER_SETTINGS;
 };
 
 export const savePrinterSettings = async (settings: PrinterSettings) => {
   try {
-    const docRef = doc(db, 'settings', 'printer');
-    await setDoc(docRef, settings, { merge: true });
-    // Keep local cache in sync
-    localStorage.setItem('nickel_printer_settings', JSON.stringify(settings));
+    localStorage.setItem(LOCAL_PRINTER_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {}
+  try {
+    await fetch('/api/printer-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
   } catch (e) {
     console.error("Erro ao salvar configurações de impressora:", e);
     throw e;
   }
+  window.dispatchEvent(new CustomEvent('nickel-settings-updated'));
 };
 
 export const subscribeToPrinterSettings = (callback: (settings: PrinterSettings) => void) => {
-  const docRef = doc(db, 'settings', 'printer');
-  return onSnapshot(docRef, (snap) => {
-    if (snap.exists()) {
-      const data = { ...DEFAULT_PRINTER_SETTINGS, ...snap.data() } as PrinterSettings;
-      localStorage.setItem('nickel_printer_settings', JSON.stringify(data));
-      callback(data);
-    } else {
-      const cached = localStorage.getItem('nickel_printer_settings');
+  const emitLocal = () => {
+    try {
+      const cached = localStorage.getItem(LOCAL_PRINTER_SETTINGS_KEY);
       if (cached) {
-        try {
-          callback({ ...DEFAULT_PRINTER_SETTINGS, ...JSON.parse(cached) });
-          return;
-        } catch (_) {}
-      }
-      callback(DEFAULT_PRINTER_SETTINGS);
-    }
-  }, (err) => {
-    console.warn("Erro ao escutar configurações de impressora, usando cache local:", err);
-    const cached = localStorage.getItem('nickel_printer_settings');
-    if (cached) {
-      try {
         callback({ ...DEFAULT_PRINTER_SETTINGS, ...JSON.parse(cached) });
         return;
-      } catch (_) {}
-    }
+      }
+    } catch {}
     callback(DEFAULT_PRINTER_SETTINGS);
-  });
+  };
+
+  emitLocal();
+  const sync = async () => callback(await getPrinterSettings());
+  sync();
+  const pollId = setInterval(sync, 20000);
+  window.addEventListener('nickel-settings-updated', emitLocal);
+
+  return () => {
+    clearInterval(pollId);
+    window.removeEventListener('nickel-settings-updated', emitLocal);
+  };
 };
 
 export interface CloudBridgeStatus {
@@ -1484,12 +1478,11 @@ export const getCloudBridgeStatus = async (): Promise<{
   bridgeVersion?: number;
 }> => {
   try {
-    const snap = await getDoc(doc(db, 'settings', 'bridge_status'));
-    if (snap.exists()) {
-      const data = snap.data() as CloudBridgeStatus;
-      const lastSeen = Number(data.lastSeenMs || 0);
-      const bridgeVersion = Number(data.bridgeVersion || 1);
-      // Consider active if heartbeat was updated within the last 60 seconds
+    const res = await fetch('/api/bridge-status');
+    if (res.ok) {
+      const data = (await res.json()) as CloudBridgeStatus;
+      const lastSeen = Number(data?.lastSeenMs || 0);
+      const bridgeVersion = Number(data?.bridgeVersion || 1);
       if (Date.now() - lastSeen < 60000) {
         return {
           connected: true,
@@ -1500,7 +1493,7 @@ export const getCloudBridgeStatus = async (): Promise<{
         };
       }
     }
-  } catch (_) {}
+  } catch {}
   return { connected: false };
 };
 
@@ -1512,29 +1505,13 @@ export const subscribeToBridgeStatus = (
     bridgeVersion?: number;
   }) => void
 ) => {
-  const docRef = doc(db, 'settings', 'bridge_status');
-  return onSnapshot(
-    docRef,
-    (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as CloudBridgeStatus;
-        const lastSeen = Number(data.lastSeenMs || 0);
-        const isOnline = Date.now() - lastSeen < 60000;
-        const bridgeVersion = Number(data.bridgeVersion || 1);
-        callback({
-          connected: isOnline,
-          printerName: data.printerName || 'Impressora Padrão do Windows',
-          printedCount: Number(data.printedCount || 0),
-          bridgeVersion,
-        });
-      } else {
-        callback({ connected: false });
-      }
-    },
-    () => {
-      callback({ connected: false });
-    }
-  );
+  const poll = async () => {
+    const st = await getCloudBridgeStatus();
+    callback(st);
+  };
+  poll();
+  const intervalId = setInterval(poll, 5000);
+  return () => clearInterval(intervalId);
 };
 
 export const enqueueCloudPrintJob = async (job: {
@@ -1543,40 +1520,39 @@ export const enqueueCloudPrintJob = async (job: {
   text?: string;
   html?: string;
   imageBase64?: string;
+  viasBase64?: string[];
   force?: boolean;
 }): Promise<boolean> => {
   try {
     const jobId = `job_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    await setDoc(doc(db, 'settings', 'print_queue'), {
-      jobId,
-      orderId: String(job.orderId || 'manual'),
-      orderNumber: String(job.orderNumber || '1'),
-      // Keep text empty so any legacy v1 background script never prints old plain-text format
-      text: '',
-      imageBase64: job.imageBase64 || '',
-      html: job.html || '',
-      force: Boolean(job.force),
-      createdAtMs: Date.now(),
+    const res = await fetch('/api/print-queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId,
+        orderId: String(job.orderId || 'manual'),
+        orderNumber: String(job.orderNumber || '1'),
+        imageBase64: job.imageBase64 || '',
+        viasBase64: Array.isArray(job.viasBase64) ? job.viasBase64 : [],
+        html: job.html || '',
+        force: Boolean(job.force),
+        createdAtMs: Date.now(),
+      }),
     });
-    // Atualiza ponteiro leve em settings/print_signal para a ponte Windows evitar ler 100KB a cada ciclo
-    await setDoc(doc(db, 'settings', 'print_signal'), {
-      latestJobId: jobId,
-      latestJobAtMs: Date.now(),
-    }, { merge: true }).catch(() => {});
-    return true;
+    return res.ok;
   } catch (e) {
-    console.warn('Erro ao enviar comanda para fila na nuvem:', e);
+    console.warn('Erro ao enviar comanda para fila do servidor:', e);
     return false;
   }
 };
 
 // ============================================================================
-// CONTABILIZAÇÃO DE VISITAS / ABERTURAS DO SITE (ESTILO GOOGLE SEARCH CONSOLE)
+// CONTABILIZAÇÃO DE VISITAS / ABERTURAS DO SITE
 // ============================================================================
 export interface SiteAnalytics {
   totalVisits: number;
-  dailyVisits: Record<string, number>; // "YYYY-MM-DD": count
-  hourlyVisits?: Record<string, Record<string, number>>; // "YYYY-MM-DD": { "00": count }
+  dailyVisits: Record<string, number>;
+  hourlyVisits?: Record<string, Record<string, number>>;
   lastVisitAt?: string;
   todayKey?: string;
   updatedAtMs?: number;
@@ -1676,15 +1652,10 @@ const saveLocalCachedAnalytics = (data: SiteAnalytics) => {
   } catch {}
 };
 
-/**
- * Contabiliza +1 abertura do site (independente de quem abriu).
- * Salva simultaneamente no servidor (/api/analytics/visit), no Firestore (settings/site_analytics) e no cache local.
- */
 export const recordSiteVisit = async (): Promise<SiteAnalytics> => {
   const { dateKey, hourKey } = getSaoPauloDateKeyClient();
   const nowIso = new Date().toISOString();
 
-  // 1. Incrementa no servidor backend
   let serverData: Partial<SiteAnalytics> | null = null;
   try {
     const res = await fetch('/api/analytics/visit', {
@@ -1696,20 +1667,9 @@ export const recordSiteVisit = async (): Promise<SiteAnalytics> => {
     }
   } catch {}
 
-  // 2. Incrementa/Sincroniza com o Firestore (settings/site_analytics)
-  let firestoreData: Partial<SiteAnalytics> | null = null;
-  try {
-    const docRef = doc(db, 'settings', 'site_analytics');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      firestoreData = snap.data() as Partial<SiteAnalytics>;
-    }
-  } catch {}
-
   const localCurrent = getLocalCachedAnalytics();
-  const baseMerged = mergeAnalyticsSources(localCurrent, firestoreData);
+  const baseMerged = mergeAnalyticsSources(localCurrent);
 
-  // Se o servidor não respondeu, incrementa localmente sobre a base mesclada
   if (!serverData) {
     baseMerged.dailyVisits[dateKey] = (Number(baseMerged.dailyVisits[dateKey]) || 0) + 1;
     if (!baseMerged.hourlyVisits) baseMerged.hourlyVisits = {};
@@ -1719,16 +1679,6 @@ export const recordSiteVisit = async (): Promise<SiteAnalytics> => {
     baseMerged.totalVisits = Math.max(baseMerged.totalVisits + 1, sumDaily);
     baseMerged.lastVisitAt = nowIso;
     baseMerged.updatedAtMs = Date.now();
-  } else if (firestoreData) {
-    // Se o Firestore tinha contagens anteriores maiores que o servidor, garante que o dia de hoje some +1 sobre o maior valor
-    const fsToday = Number(firestoreData.dailyVisits?.[dateKey]) || 0;
-    const srvToday = Number(serverData.dailyVisits?.[dateKey]) || 0;
-    if (fsToday >= srvToday) {
-      serverData.dailyVisits = {
-        ...(serverData.dailyVisits || {}),
-        [dateKey]: fsToday + 1,
-      };
-    }
   }
 
   const finalMerged = mergeAnalyticsSources(baseMerged, serverData, {
@@ -1737,11 +1687,6 @@ export const recordSiteVisit = async (): Promise<SiteAnalytics> => {
   });
 
   saveLocalCachedAnalytics(finalMerged);
-
-  // Salva de volta no Firestore e sincroniza com o servidor em segundo plano
-  try {
-    await setDoc(doc(db, 'settings', 'site_analytics'), cleanObjectForFirestore(finalMerged), { merge: true });
-  } catch {}
 
   try {
     fetch('/api/analytics/sync', {
@@ -1754,16 +1699,12 @@ export const recordSiteVisit = async (): Promise<SiteAnalytics> => {
   return finalMerged;
 };
 
-/**
- * Escuta em tempo real as estatísticas de visitas/aberturas do site para o Painel Admin.
- */
 export const subscribeToSiteAnalytics = (callback: (data: SiteAnalytics) => void) => {
-  let latestFirestore: Partial<SiteAnalytics> | null = null;
   let latestServer: Partial<SiteAnalytics> | null = null;
 
   const emitMerged = () => {
     const local = getLocalCachedAnalytics();
-    const merged = mergeAnalyticsSources(local, latestFirestore, latestServer);
+    const merged = mergeAnalyticsSources(local, latestServer);
     saveLocalCachedAnalytics(merged);
     callback(merged);
   };
@@ -1778,38 +1719,11 @@ export const subscribeToSiteAnalytics = (callback: (data: SiteAnalytics) => void
     } catch {}
   };
 
+  emitMerged();
   fetchFromServer();
   const pollInterval = setInterval(fetchFromServer, 5000);
 
-  const docRef = doc(db, 'settings', 'site_analytics');
-  const unsubFirestore = onSnapshot(
-    docRef,
-    (snap) => {
-      if (snap.exists()) {
-        latestFirestore = snap.data() as Partial<SiteAnalytics>;
-        emitMerged();
-        // Sincroniza com servidor se necessário
-        if (latestFirestore) {
-          fetch('/api/analytics/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(latestFirestore),
-          }).catch(() => {});
-        }
-      } else {
-        emitMerged();
-      }
-    },
-    () => {
-      emitMerged();
-    }
-  );
-
   return () => {
     clearInterval(pollInterval);
-    unsubFirestore();
   };
 };
-
-
-

@@ -653,35 +653,98 @@ function drawSingleReceiptOnContext(
   // =========================================================================
   // 6. FINANCIALS & PAYMENT STATUS
   // =========================================================================
-  if (!isKitchenOnly) {
-    const fee = Number(order.deliveryFee) || 0;
-    const origFee = Number(order.originalDeliveryFee) || 0;
-    const isFreeShippingCashback = Boolean(order.freeShippingCashback || order.cashbackMode === 'free_shipping');
-    const isDiscount10Cashback = order.cashbackMode === 'discount_10';
-    const total = Number(order.totalPrice) || 0;
-    const subtotal = subtotalCalc > 0 ? subtotalCalc : total - fee;
-    const discount = Math.max(0, subtotal + fee - total);
+  const fee = Number(order.deliveryFee) || 0;
+  const origFee = Number(order.originalDeliveryFee) || 0;
+  const isFreeShippingCashback = Boolean(order.freeShippingCashback || order.cashbackMode === 'free_shipping');
+  const isDiscount10Cashback = order.cashbackMode === 'discount_10';
+  const total = Number(order.totalPrice) || 0;
+  const subtotal = subtotalCalc > 0 ? subtotalCalc : total - fee;
+  const discount = Math.max(0, subtotal + fee - total);
 
+  const drawKeyValRow = (
+    leftLabel: string,
+    rightVal: string,
+    weight: number | string,
+    leftPx: number,
+    rightPx: number,
+    rowH: number
+  ) => {
+    if (!dryRun) {
+      ctx.fillStyle = '#000000';
+      setFont(weight, leftPx);
+      ctx.fillText(leftLabel, PAD, y + Math.round((rowH - leftPx) / 2));
+      setFont(weight, rightPx);
+      const rw = ctx.measureText(rightVal).width;
+      ctx.fillText(rightVal, canvasWidth - PAD - rw, y + Math.round((rowH - rightPx) / 2));
+    }
+    y += rowH;
+  };
+
+  if (isKitchenOnly) {
+    // VIA 1 (Cozinha / Controle da Loja): mostra os valores e pagamento no lugar do rodapé de agradecimento
     drawSolidLine(s(3.5), s(2), s(8));
 
-    const drawKeyValRow = (
-      leftLabel: string,
-      rightVal: string,
-      weight: number | string,
-      leftPx: number,
-      rightPx: number,
-      rowH: number
-    ) => {
-      if (!dryRun) {
-        ctx.fillStyle = '#000000';
-        setFont(weight, leftPx);
-        ctx.fillText(leftLabel, PAD, y + Math.round((rowH - leftPx) / 2));
-        setFont(weight, rightPx);
-        const rw = ctx.measureText(rightVal).width;
-        ctx.fillText(rightVal, canvasWidth - PAD - rw, y + Math.round((rowH - rightPx) / 2));
-      }
-      y += rowH;
-    };
+    if (fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) {
+      drawKeyValRow(
+        'Subtotal Itens:',
+        `R$ ${subtotal.toFixed(2).replace('.', ',')}`,
+        800,
+        f(18),
+        f(18),
+        f(25)
+      );
+    }
+    if (fee > 0) {
+      drawKeyValRow(
+        'Taxa de Entrega:',
+        `R$ ${fee.toFixed(2).replace('.', ',')}`,
+        800,
+        f(18),
+        f(18),
+        f(25)
+      );
+    } else if (isFreeShippingCashback) {
+      drawKeyValRow(
+        'FRETE GRÁTIS CASHBACK:',
+        origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO',
+        900,
+        f(17),
+        f(18),
+        f(25)
+      );
+    }
+    if (discount > 0.01) {
+      drawKeyValRow(
+        isDiscount10Cashback ? 'Cashback 10%:' : 'Desconto:',
+        `-R$ ${discount.toFixed(2).replace('.', ',')}`,
+        800,
+        f(17),
+        f(18),
+        f(25)
+      );
+    }
+
+    drawSolidLine(s(4), s(4), s(6));
+    drawKeyValRow(
+      'TOTAL DO PEDIDO:',
+      `R$ ${total.toFixed(2).replace('.', ',')}`,
+      900,
+      f(23),
+      f(27),
+      f(34)
+    );
+    drawSolidLine(s(4), s(6), s(8));
+
+    const paid = isOrderPaid(order);
+    const cleanPayment = cleanText(order.paymentMethod || 'A Confirmar').toUpperCase();
+    const controlLine = `${cleanPayment} • ${paid ? 'PAGO' : 'AGUARDANDO'}`;
+    drawCenteredLines(controlLine, 900, f(18), f(24));
+
+    if (order.changeFor) {
+      drawCenteredLines(`Troco para: R$ ${order.changeFor}`, 900, f(18), f(24));
+    }
+  } else {
+    drawSolidLine(s(3.5), s(2), s(8));
 
     if (fee > 0 || origFee > 0 || discount > 0.01 || isFreeShippingCashback) {
       drawKeyValRow(
@@ -825,18 +888,18 @@ function drawSingleReceiptOnContext(
         y += authBoxH + s(6);
       }
     }
-  }
 
-  // =========================================================================
-  // 7. FOOTER
-  // =========================================================================
-  drawDashedLine(s(3.5), s(10), s(10));
+    // =========================================================================
+    // 7. FOOTER (Apenas na via do cliente / entrega)
+    // =========================================================================
+    drawDashedLine(s(3.5), s(10), s(10));
 
-  if (settings.printFooter) {
-    drawCenteredLines(settings.printFooter.toUpperCase(), 900, f(19), f(24));
-    y += s(4);
+    if (settings.printFooter) {
+      drawCenteredLines(settings.printFooter.toUpperCase(), 900, f(19), f(24));
+      y += s(4);
+    }
+    drawCenteredLines('*** ATÉ A PRÓXIMA! ***', 900, f(19), f(24));
   }
-  drawCenteredLines('*** ATÉ A PRÓXIMA! ***', 900, f(19), f(24));
 
   // Bottom feed padding for guillotine cutter
   const feedPx = Math.max(1, settings.feedLines || 3) * s(18);
