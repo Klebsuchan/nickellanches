@@ -2,7 +2,9 @@
 // Thermal Receipt Printing Service for USB & Spooler Printers (POS-80 / POS-58)
 // ======================================================================
 
-import { Order, PrinterSettings, getCloudBridgeStatus, enqueueCloudPrintJob, isOrderPaid } from './db';
+import { doc, runTransaction, collection, getDocs } from 'firebase/firestore';
+import { db } from './firebase';
+import { Order, PrinterSettings, DEFAULT_PRINTER_SETTINGS, getPrinterSettings, getCloudBridgeStatus, enqueueCloudPrintJob, isOrderPaid } from './db';
 import { getConnectedUsbPrinter, checkAndAutoReconnectUsbPrinter, sendRawToUsbPrinter, buildReceiptEscPos } from './escpos';
 import { renderFullOrderToImage } from './receiptCanvas';
 
@@ -329,18 +331,22 @@ export function generateReceiptHtml(
   const is58 = settings.printerType === 'thermal_58';
   const paperWidth = is58 ? '48mm' : '72mm';
   const fontSize = 
-    settings.fontSize === 'small' ? (is58 ? '12px' : '13.5px') :
-    settings.fontSize === 'large' ? (is58 ? '15px' : '17px') :
-    (is58 ? '13.5px' : '15px');
+    settings.fontSize === 'small' ? (is58 ? '13.5px' : '15px') :
+    settings.fontSize === 'large' ? (is58 ? '17px' : '19px') :
+    (is58 ? '15px' : '17px');
 
+  const formatDate = (d: Date) =>
+    `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
   let dateStr = '';
   if (order.createdAt?.toDate) {
-    const d = order.createdAt.toDate();
-    dateStr = `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+    dateStr = formatDate(order.createdAt.toDate());
+  } else if (typeof order.createdAt?.seconds === 'number') {
+    dateStr = formatDate(new Date(order.createdAt.seconds * 1000));
   } else if (typeof order.createdAt === 'string') {
-    dateStr = order.createdAt;
+    const parsed = new Date(order.createdAt);
+    dateStr = Number.isNaN(parsed.getTime()) ? order.createdAt : formatDate(parsed);
   } else {
-    dateStr = new Date().toLocaleDateString('pt-BR') + ' às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    dateStr = formatDate(new Date());
   }
 
   const orderNum = order.orderNumber || (order.id ? order.id.substring(0, 4).toUpperCase() : '1');
@@ -378,12 +384,12 @@ export function generateReceiptHtml(
 
     return `
       <div style="border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 6px; word-break: break-word;">
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; font-weight: 900; font-size: 1.15em; gap: 6px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; font-weight: 900; font-size: 1.22em; gap: 6px;">
           <span style="flex: 1; min-width: 0; word-break: break-word; line-height: 1.25; text-transform: uppercase; font-weight: 900; color: #000;">
-            <span style="background: #000000 !important; color: #ffffff !important; padding: 2px 6px; font-size: 0.9em; font-weight: 900; border-radius: 2px; margin-right: 4px; display: inline-block; vertical-align: middle; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">${item.quantity}x</span>
+            <span style="background: #ffffff !important; color: #000000 !important; border: 3px solid #000000 !important; padding: 2px 7px; font-size: 1.05em; font-weight: 900; border-radius: 3px; margin-right: 6px; display: inline-block; vertical-align: middle; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">${item.quantity}x</span>
             ${sanitizeForThermal(item.name || 'Item')}
           </span>
-          ${!isKitchenOnly ? `<span style="font-family: monospace; white-space: nowrap; flex-shrink: 0; font-weight: 900; font-size: 1.05em; color: #000;">R$ ${itemTotal.toFixed(2).replace('.', ',')}</span>` : ''}
+          ${!isKitchenOnly ? `<span style="font-family: Arial, sans-serif; white-space: nowrap; flex-shrink: 0; font-weight: 900; font-size: 1.08em; color: #000;">R$ ${itemTotal.toFixed(2).replace('.', ',')}</span>` : ''}
         </div>
         ${extrasSnippet}
         ${obsSnippet}
@@ -394,7 +400,7 @@ export function generateReceiptHtml(
   const feedCm = (settings.feedLines || 4) * 0.35;
 
   return `
-    <div class="comanda-receipt" style="width: 100%; max-width: ${paperWidth}; margin: 0 auto; padding: 2px 4px; font-family: 'Consolas', 'Lucida Console', 'Courier New', monospace, sans-serif; font-size: ${fontSize}; line-height: 1.25; color: #000; background: #fff; box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
+    <div class="comanda-receipt" style="width: 100%; max-width: ${paperWidth}; margin: 0 auto; padding: 2px 4px; font-family: 'Arial', 'Liberation Sans', sans-serif; font-size: ${fontSize}; line-height: 1.3; color: #000; background: #fff; box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;">
       
       <!-- CABEÇALHO -->
       <div style="text-align: center; border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 6px;">
@@ -1034,6 +1040,145 @@ export async function executeUniversalPrint(
   }
 }
 
+const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v2';
+let deployReprintStarted = false;
+
+function getOrderTimestampMs(order: Partial<Order>): number {
+  const createdAt: any = order.createdAt;
+  if (!createdAt) return 0;
+  if (typeof createdAt?.toMillis === 'function') return createdAt.toMillis();
+  if (typeof createdAt?.toDate === 'function') return createdAt.toDate().getTime();
+  if (typeof createdAt?.seconds === 'number') return createdAt.seconds * 1000;
+  if (createdAt instanceof Date) return createdAt.getTime();
+  const parsed = new Date(createdAt).getTime();
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+export async function fetchNewestPaidOrder(): Promise<Order | null> {
+  const orderMap = new Map<string, Order>();
+
+  try {
+    const snap = await getDocs(collection(db, 'global_orders'));
+    snap.docs.forEach((d) => {
+      orderMap.set(d.id, { ...d.data(), id: d.id } as Order);
+    });
+  } catch (e) {
+    console.warn('Aviso ao buscar pedidos do Firestore:', e);
+  }
+
+  try {
+    const res = await fetch('/api/orders');
+    if (res.ok) {
+      const serverOrders: Order[] = await res.json();
+      if (Array.isArray(serverOrders)) {
+        serverOrders.forEach((o) => {
+          if (o?.id) {
+            orderMap.set(o.id, { ...orderMap.get(o.id), ...o });
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  const candidates = Array.from(orderMap.values())
+    .filter((o) => !isReceiptTestOrder(o) && Array.isArray(o.items) && o.items.length > 0)
+    .sort((a, b) => {
+      const ta = getOrderTimestampMs(a);
+      const tb = getOrderTimestampMs(b);
+      if (tb !== ta) return tb - ta;
+      return (Number(b.orderNumber) || 0) - (Number(a.orderNumber) || 0);
+    });
+
+  const paid = candidates.filter((o) => isOrderPaid(o));
+  return paid[0] || candidates[0] || null;
+}
+
+export async function reprintLatestOrderOnDemand(
+  settings: PrinterSettings,
+  addToast?: (t: { message: string; type: 'success' | 'error' | 'info' | 'warning' }) => void
+): Promise<boolean> {
+  const latestOrder = await fetchNewestPaidOrder();
+  if (!latestOrder) {
+    if (addToast) {
+      addToast({ message: 'Nenhum pedido encontrado para reimprimir.', type: 'warning' });
+    }
+    return false;
+  }
+  const result = await executeUniversalPrint(latestOrder, settings, addToast, { force: true });
+  return result.success;
+}
+
+/**
+ * Automatically reprints the latest paid order ONCE per deployment/host right after git push + deploy,
+ * so the new receipt typography/layout prints immediately on the connected printer without repeating on refreshes.
+ */
+export async function reprintLatestOrderOncePerDeploy(options?: {
+  allowDirectPrintFallback?: boolean;
+  addToast?: (t: { message: string; type: 'success' | 'error' | 'info' | 'warning' }) => void;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || deployReprintStarted) return false;
+  deployReprintStarted = true;
+
+  try {
+    const hostname = window.location.hostname.toLowerCase() || 'default';
+    const hostKey = hostname.replace(/[^a-z0-9]/g, '_') || 'default';
+    const localKey = `nickel_${DEPLOY_REPRINT_KEY}_${hostKey}`;
+
+    if (localStorage.getItem(localKey) === '1') {
+      return false;
+    }
+
+    const latestOrder = await fetchNewestPaidOrder();
+    if (!latestOrder) {
+      return false;
+    }
+
+    const markerDocRef = doc(db, 'settings', `deploy_reprint_${hostKey}`);
+    const claimed = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(markerDocRef);
+      if (snap.exists() && snap.data()?.lastKey === DEPLOY_REPRINT_KEY) {
+        return false;
+      }
+      tx.set(markerDocRef, {
+        lastKey: DEPLOY_REPRINT_KEY,
+        hostname,
+        orderId: latestOrder.id || 'latest',
+        orderNumber: latestOrder.orderNumber || 1,
+        claimedAtMs: Date.now(),
+      });
+      return true;
+    });
+
+    localStorage.setItem(localKey, '1');
+    if (!claimed) {
+      return false;
+    }
+
+    const printerSettings = await getPrinterSettings().catch(() => DEFAULT_PRINTER_SETTINGS);
+    const bridgeResult = await sendToWindowsBridge(latestOrder, printerSettings, true);
+
+    if (bridgeResult.ok) {
+      if (options?.addToast) {
+        options.addToast({
+          message: `Último pedido (#${latestOrder.orderNumber || '1'}) reenviado para impressão automática com a nova fonte!`,
+          type: 'success',
+        });
+      }
+      return true;
+    }
+
+    if (options?.allowDirectPrintFallback) {
+      const res = await executeUniversalPrint(latestOrder, printerSettings, options.addToast, { force: true });
+      return res.success;
+    }
+
+    return true;
+  } catch (e) {
+    console.warn('Aviso ao reimprimir último pedido pós-deploy:', e);
+    return false;
+  }
+}
+
 /**
  * Generates the standalone Windows "Impressão Automática" application (.BAT + certutil-decoded PowerShell engine).
  * Features:
@@ -1219,16 +1364,16 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '      $CW = $W - ($PAD * 2.0)',
     '      $y = 4.0',
     '',
-    '      $ff = "Consolas"',
-    '      $fHeader    = New-Object System.Drawing.Font($ff, 13, [System.Drawing.FontStyle]::Bold)',
-    '      $fSub       = New-Object System.Drawing.Font($ff, 8,  [System.Drawing.FontStyle]::Bold)',
-    '      $fSmall     = New-Object System.Drawing.Font($ff, 7.5,[System.Drawing.FontStyle]::Regular)',
-    '      $fSmallBold = New-Object System.Drawing.Font($ff, 7.5,[System.Drawing.FontStyle]::Bold)',
-    '      $fOrderBig  = New-Object System.Drawing.Font($ff, 17, [System.Drawing.FontStyle]::Bold)',
-    '      $fBanner    = New-Object System.Drawing.Font($ff, 8.5,[System.Drawing.FontStyle]::Bold)',
-    '      $fItem      = New-Object System.Drawing.Font($ff, 9.5,[System.Drawing.FontStyle]::Bold)',
-    '      $fBodyBold  = New-Object System.Drawing.Font($ff, 8.5,[System.Drawing.FontStyle]::Bold)',
-    '      $fTotal     = New-Object System.Drawing.Font($ff, 10.5,[System.Drawing.FontStyle]::Bold)',
+    '      $ff = "Arial"',
+    '      $fHeader    = New-Object System.Drawing.Font($ff, 14.5, [System.Drawing.FontStyle]::Bold)',
+    '      $fSub       = New-Object System.Drawing.Font($ff, 9.5,  [System.Drawing.FontStyle]::Bold)',
+    '      $fSmall     = New-Object System.Drawing.Font($ff, 8.5, [System.Drawing.FontStyle]::Bold)',
+    '      $fSmallBold = New-Object System.Drawing.Font($ff, 9.0, [System.Drawing.FontStyle]::Bold)',
+    '      $fOrderBig  = New-Object System.Drawing.Font($ff, 18.5, [System.Drawing.FontStyle]::Bold)',
+    '      $fBanner    = New-Object System.Drawing.Font($ff, 10.0, [System.Drawing.FontStyle]::Bold)',
+    '      $fItem      = New-Object System.Drawing.Font($ff, 11.5, [System.Drawing.FontStyle]::Bold)',
+    '      $fBodyBold  = New-Object System.Drawing.Font($ff, 10.0, [System.Drawing.FontStyle]::Bold)',
+    '      $fTotal     = New-Object System.Drawing.Font($ff, 12.0, [System.Drawing.FontStyle]::Bold)',
     '',
     '      $bBlack = [System.Drawing.Brushes]::Black',
     '      $bWhite = [System.Drawing.Brushes]::White',
@@ -1363,10 +1508,11 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '          $subtotalSum += $lineTotal',
     '',
     '          $qtyStr = [string]$qty + "x"',
-    '          $badgeW = 24.0',
-    '          $badgeH = 16.0',
-    '          $g.FillRectangle($bBlack, $PAD, $y, $badgeW, $badgeH)',
-    '          $g.DrawString($qtyStr, $fSmallBold, $bWhite, (New-Object System.Drawing.RectangleF($PAD, $y + 1.5, $badgeW, $badgeH)), $sfCenter)',
+    '          $badgeW = 32.0',
+    '          $badgeH = 22.0',
+    '          $g.FillRectangle($bWhite, $PAD, $y, $badgeW, $badgeH)',
+    '          $g.DrawRectangle($pSolid2, $PAD, $y, $badgeW, $badgeH)',
+    '          $g.DrawString($qtyStr, $fItem, $bBlack, (New-Object System.Drawing.RectangleF($PAD, $y + 2.0, $badgeW, $badgeH)), $sfCenter)',
     '',
     '          $priceStr = if (-not $script:gdiIsKitchen) { "R$ " + $lineTotal.ToString("N2") } else { "" }',
     '          $priceW = if ($priceStr) { 68.0 } else { 0.0 }',

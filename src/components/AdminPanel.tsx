@@ -13,7 +13,7 @@ import PrintModal from './PrintModal';
 import AutoPrintApp from './AutoPrintApp';
 import SiteVisitsAnalytics, { SiteVisitsCompactBanner } from './SiteVisitsAnalytics';
 import { getConnectedUsbPrinter, sendRawToUsbPrinter, buildReceiptEscPos } from '../lib/escpos';
-import { executeUniversalPrint } from '../lib/printerService';
+import { executeUniversalPrint, reprintLatestOrderOncePerDeploy } from '../lib/printerService';
 import { isStoreClosedMonday, getStoreStatus, StoreHoursSettings, DEFAULT_STORE_HOURS, getSaoPauloNow } from '../lib/storeHours';
 
 type AdminTab = 'orders' | 'analytics' | 'history' | 'autoprint' | 'products' | 'hours' | 'promos' | 'banners' | 'payments' | 'settings';
@@ -121,6 +121,10 @@ export default function AdminPanel({ onClose, initialTab = 'orders', standaloneA
   }, []);
   
   const { addToast } = useToast();
+
+  useEffect(() => {
+    reprintLatestOrderOncePerDeploy({ allowDirectPrintFallback: true, addToast });
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

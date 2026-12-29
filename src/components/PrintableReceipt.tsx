@@ -12,17 +12,20 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
   if (!order) return null;
 
   const fontClass = 
-    settings.fontSize === 'small' ? 'text-[13px] leading-tight' : 
-    settings.fontSize === 'large' ? 'text-[17px] leading-snug' : 
-    'text-[15px] leading-tight';
+    settings.fontSize === 'small' ? 'text-[14px] leading-snug' : 
+    settings.fontSize === 'large' ? 'text-[18px] leading-snug' : 
+    'text-[16px] leading-snug';
 
   const orderTimeStr = (() => {
-    if (order.createdAt?.toDate) {
-      const d = order.createdAt.toDate();
-      return `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+    const formatDate = (d: Date) =>
+      `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+    if (order.createdAt?.toDate) return formatDate(order.createdAt.toDate());
+    if (typeof order.createdAt?.seconds === 'number') return formatDate(new Date(order.createdAt.seconds * 1000));
+    if (typeof order.createdAt === 'string') {
+      const parsed = new Date(order.createdAt);
+      return Number.isNaN(parsed.getTime()) ? order.createdAt : formatDate(parsed);
     }
-    if (typeof order.createdAt === 'string') return order.createdAt;
-    return new Date().toLocaleDateString('pt-BR') + ' às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    return formatDate(new Date());
   })();
 
   const subtotal = order.items?.reduce((sum, item) => {
@@ -40,7 +43,7 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
 
   return (
     <div 
-      className={`text-black font-mono bg-white px-2 py-1 max-w-full overflow-hidden box-border ${fontClass}`}
+      className={`text-black font-sans bg-white px-2 py-1 max-w-full overflow-hidden box-border ${fontClass}`}
       style={{ 
         wordBreak: 'break-word', 
         overflowWrap: 'anywhere',
@@ -164,12 +167,13 @@ export default function PrintableReceipt({ order, settings, viaTitle, isKitchenO
             return (
               <div key={i} className="border-b-2 border-black pb-2.5 mb-2.5" style={{ borderBottom: '2px solid #000000' }}>
                 <div className="flex justify-between items-start font-black gap-2">
-                  <span className="flex-1 min-w-0 break-words leading-tight uppercase font-black text-[18px] sm:text-[19px] text-black" style={{ color: '#000', fontWeight: 900 }}>
+                  <span className="flex-1 min-w-0 break-words leading-tight uppercase font-black text-[19px] sm:text-[21px] text-black" style={{ color: '#000', fontWeight: 900 }}>
                     <span 
-                      className="inline-block px-2 py-0.5 rounded text-base font-black mr-1.5 align-middle"
+                      className="inline-block px-2.5 py-0.5 rounded text-[19px] sm:text-[20px] font-black mr-2 align-middle"
                       style={{ 
-                        backgroundColor: '#000000', 
-                        color: '#ffffff', 
+                        backgroundColor: '#ffffff', 
+                        color: '#000000', 
+                        border: '3px solid #000000',
                         WebkitPrintColorAdjust: 'exact', 
                         printColorAdjust: 'exact',
                         fontWeight: 900

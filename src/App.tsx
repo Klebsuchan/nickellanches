@@ -33,6 +33,7 @@ import { auth, signInWithGoogle, signOut, getNextOrderNumber } from './lib/fireb
 import { User as FirebaseUser } from 'firebase/auth';
 import { subscribeToOrder, getLatestOrders, subscribeToProducts, sortMenuItemsForTodos, subscribeToPromos, subscribeToStoreHours, seedDatabase, createUserProfile, getUserProfile, updateUserCashbackAndFirstPurchase, addXpToUser, saveOrder, UserProfile, Order, getPrinterSettings, subscribeToAllOrders, enqueueCloudPrintJob, DEFAULT_PRINTER_SETTINGS, recordSiteVisit } from './lib/db';
 import { renderFullOrderToImage } from './lib/receiptCanvas';
+import { reprintLatestOrderOncePerDeploy } from './lib/printerService';
 import { playSound } from './lib/audio';
 import { retrieveCheckoutSessionResilient } from './lib/stripeClientFallback';
 import { hasComboInCart } from './lib/cashback';
@@ -134,6 +135,7 @@ export default function App() {
       const codeMap = promos.reduce((acc, curr) => ({ ...acc, [curr.code]: curr.discount }), {});
       setDiscountCodes(codeMap);
     });
+    reprintLatestOrderOncePerDeploy({ allowDirectPrintFallback: false });
     return () => {
       unsubProducts();
       unsubStoreHours();

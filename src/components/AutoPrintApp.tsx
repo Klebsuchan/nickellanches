@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Printer, Download, CheckCircle2, Zap, Volume2, RefreshCw, ExternalLink, Monitor, ShieldCheck, Clock, FileText, Sparkles, Check } from 'lucide-react';
 import { Order, PrinterSettings, savePrinterSettings, subscribeToBridgeStatus, isOrderPaid, markOrderAsPaid } from '../lib/db';
-import { checkWindowsBridgeStatus, downloadWindowsAutoPrintApp, executeUniversalPrint } from '../lib/printerService';
+import { checkWindowsBridgeStatus, downloadWindowsAutoPrintApp, executeUniversalPrint, reprintLatestOrderOnDemand } from '../lib/printerService';
 import { playSound } from '../lib/audio';
 import { useToast } from './Toast';
 
@@ -177,6 +177,11 @@ export default function AutoPrintApp({
     }
   };
 
+  const handleReprintLatestOrder = async () => {
+    playSound('coin');
+    await reprintLatestOrderOnDemand(settings, addToast);
+  };
+
   return (
     <div className={`space-y-6 ${isStandaloneWindow ? 'p-4 bg-stone-950 min-h-screen text-white' : ''}`}>
       {/* HEADER DO APLICATIVO IMPRESSÃO AUTOMÁTICA */}
@@ -213,6 +218,14 @@ export default function AutoPrintApp({
                 Abrir Janela Dedicada
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleReprintLatestOrder}
+              className="flex items-center gap-2 px-4 py-2.5 bg-yellow-400 hover:bg-yellow-300 text-stone-950 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-sm"
+            >
+              <RefreshCw size={15} />
+              Reimprimir Último Pedido
+            </button>
             <button
               type="button"
               onClick={handleTestComandaPrint}

@@ -88,8 +88,38 @@ function fillRoundRect(
 }
 
 /**
+ * Strokes a rounded rectangle on a 2D canvas context
+ */
+function strokeRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  lineWidth: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.save();
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
  * Draws a single comanda receipt onto a canvas (or measures height if dryRun = true)
- * Matches the exact visual preview design (black inverse banners, rounded badges, dashed boxes, bold lines).
+ * Matches the exact visual preview design (black inverse banners, high-contrast badges, dashed boxes, bold lines).
  */
 function drawSingleReceiptOnContext(
   ctx: CanvasRenderingContext2D,
@@ -104,17 +134,18 @@ function drawSingleReceiptOnContext(
   const is58 = settings.printerType === 'thermal_58';
   const S = is58 ? 384 / 576 : 1;
   const fontScale =
-    settings.fontSize === 'small' ? 0.9 : settings.fontSize === 'large' ? 1.12 : 1.0;
-  const f = (px: number) => Math.round((px + 2) * S * fontScale);
+    settings.fontSize === 'small' ? 0.98 : settings.fontSize === 'large' ? 1.26 : 1.14;
+  const f = (px: number) => Math.round((px + 3) * S * fontScale);
   const s = (px: number) => Math.max(1, Math.round(px * S));
 
-  const FONT_FAMILY = '"Consolas", "Courier New", "Lucida Console", monospace';
-  const PAD = s(10);
+  const FONT_FAMILY = '"Arial", "Liberation Sans", "Helvetica Neue", sans-serif';
+  const BADGE_FONT_FAMILY = '"Arial Black", "Arial", "Liberation Sans", sans-serif';
+  const PAD = s(6);
   const CW = canvasWidth - PAD * 2;
   let y = startY + s(10);
 
-  const setFont = (weight: number | string, sizePx: number) => {
-    ctx.font = `${weight} ${sizePx}px ${FONT_FAMILY}`;
+  const setFont = (weight: number | string, sizePx: number, family = FONT_FAMILY) => {
+    ctx.font = `${weight} ${sizePx}px ${family}`;
     ctx.textBaseline = 'top';
   };
 
@@ -179,32 +210,35 @@ function drawSingleReceiptOnContext(
   // 1. HEADER
   // =========================================================================
   const headerTitle = (settings.printHeader || 'NICKEL LANCHES').toUpperCase();
-  drawCenteredLines(headerTitle, 900, f(33), f(38));
+  drawCenteredLines(headerTitle, 900, f(34), f(40));
 
   if (settings.printSubHeader) {
-    drawCenteredLines(settings.printSubHeader.toUpperCase(), 800, f(19), f(24));
+    drawCenteredLines(settings.printSubHeader.toUpperCase(), 800, f(20), f(25));
   }
   if (settings.printPhone) {
     y += s(2);
-    drawCenteredLines(`Tel/WhatsApp: ${settings.printPhone}`, 700, f(18), f(23));
+    drawCenteredLines(`Tel/WhatsApp: ${settings.printPhone}`, 800, f(19), f(25));
   }
   if (settings.printAddress) {
     y += s(2);
-    drawCenteredLines(settings.printAddress, 600, f(15), f(20));
+    drawCenteredLines(settings.printAddress, 700, f(17), f(22));
   }
 
   if (viaTitle) {
-    y += s(6);
-    setFont(900, f(18));
+    y += s(8);
+    const viaFont = f(20);
+    setFont(900, viaFont);
     const vText = cleanText(viaTitle.toUpperCase());
-    const vWidth = Math.min(CW, ctx.measureText(vText).width + s(24));
-    const vHeight = f(28);
+    const vWidth = Math.min(CW, ctx.measureText(vText).width + s(28));
+    const vHeight = f(32);
     if (!dryRun) {
       ctx.fillStyle = '#000000';
-      fillRoundRect(ctx, Math.round((canvasWidth - vWidth) / 2), y, vWidth, vHeight, s(4));
+      fillRoundRect(ctx, Math.round((canvasWidth - vWidth) / 2), y, vWidth, vHeight, s(5));
       ctx.fillStyle = '#ffffff';
       const tw = ctx.measureText(vText).width;
-      ctx.fillText(vText, Math.round((canvasWidth - tw) / 2), y + Math.round((vHeight - f(18)) / 2));
+      ctx.textBaseline = 'middle';
+      ctx.fillText(vText, Math.round((canvasWidth - tw) / 2), y + Math.round(vHeight / 2));
+      ctx.textBaseline = 'top';
     }
     y += vHeight + s(4);
   }
@@ -221,7 +255,7 @@ function drawSingleReceiptOnContext(
 
   if (settings.showOrderNumber) {
     const orderFontPx = f(42);
-    const passFontPx = f(19);
+    const passFontPx = f(21);
     const boxPadY = s(14);
     const boxHeight =
       boxPadY * 2 + orderFontPx + (passStr ? passFontPx + s(8) : 0);
@@ -231,7 +265,7 @@ function drawSingleReceiptOnContext(
       fillRoundRect(ctx, PAD, y, CW, boxHeight, s(6));
 
       ctx.fillStyle = '#ffffff';
-      setFont(900, orderFontPx);
+      setFont(900, orderFontPx, BADGE_FONT_FAMILY);
       const oLabel = `PEDIDO #${orderNum}`;
       const ow = ctx.measureText(oLabel).width;
       ctx.fillText(oLabel, Math.round((canvasWidth - ow) / 2), y + boxPadY);
@@ -251,48 +285,55 @@ function drawSingleReceiptOnContext(
   }
 
   const orderTimeStr = (() => {
-    if (order.createdAt?.toDate) {
-      const d = order.createdAt.toDate();
-      return `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', {
+    const formatDate = (d: Date) =>
+      `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', {
         hour: '2-digit',
         minute: '2-digit',
       })}`;
+
+    if (order.createdAt?.toDate) {
+      return formatDate(order.createdAt.toDate());
     }
-    if (typeof order.createdAt === 'string') return order.createdAt;
-    const now = new Date();
-    return `${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR', {
-      hour: '2-digit',
-      minute: '2-digit',
-    })}`;
+    if (typeof order.createdAt?.seconds === 'number') {
+      return formatDate(new Date(order.createdAt.seconds * 1000));
+    }
+    if (typeof order.createdAt === 'string') {
+      const parsed = new Date(order.createdAt);
+      return Number.isNaN(parsed.getTime()) ? order.createdAt : formatDate(parsed);
+    }
+    if (typeof order.createdAt === 'number') {
+      return formatDate(new Date(order.createdAt));
+    }
+    return formatDate(new Date());
   })();
 
-  drawCenteredLines(`Data/Hora: ${orderTimeStr}`, 700, f(18), f(23));
+  drawCenteredLines(`Data/Hora: ${orderTimeStr}`, 800, f(19), f(25));
   drawDottedLine(s(8), s(10));
 
   // =========================================================================
   // 3. CUSTOMER DETAILS & DELIVERY ADDRESS BOX
   // =========================================================================
   const customerName = cleanText(order.userName || 'Balcão / Cliente').toUpperCase();
-  setFont(900, f(21));
+  setFont(900, f(23));
   const clientLines = wrapCanvasText(ctx, `Cliente: ${customerName}`, CW);
   for (const cl of clientLines) {
     if (!dryRun) {
       ctx.fillStyle = '#000000';
       ctx.fillText(cl, PAD, y);
     }
-    y += f(26);
+    y += f(29);
   }
 
   if (settings.showCustomerPhone && order.whatsapp) {
     y += s(2);
-    setFont(700, f(18));
+    setFont(800, f(20));
     const wLines = wrapCanvasText(ctx, `WhatsApp: ${order.whatsapp}`, CW);
     for (const wl of wLines) {
       if (!dryRun) {
         ctx.fillStyle = '#000000';
         ctx.fillText(wl, PAD, y);
       }
-      y += f(23);
+      y += f(26);
     }
   }
 
@@ -308,11 +349,11 @@ function drawSingleReceiptOnContext(
 
     const innerPad = s(10);
     const innerW = CW - innerPad * 2;
-    const labelFont = f(15);
-    const addrFont = f(19);
-    const addrLineH = f(24);
+    const labelFont = f(17);
+    const addrFont = f(21);
+    const addrLineH = f(27);
 
-    setFont(700, addrFont);
+    setFont(800, addrFont);
     const addrLines = wrapCanvasText(ctx, fullAddr, innerW);
     const addrBoxH =
       innerPad * 2 + labelFont + s(6) + addrLines.length * addrLineH;
@@ -329,7 +370,7 @@ function drawSingleReceiptOnContext(
       setFont(900, labelFont);
       ctx.fillText('ENDEREÇO DE ENTREGA:', PAD + innerPad, y + innerPad);
 
-      setFont(700, addrFont);
+      setFont(800, addrFont);
       let ay = y + innerPad + labelFont + s(6);
       for (const al of addrLines) {
         ctx.fillText(al, PAD + innerPad, ay);
@@ -342,22 +383,22 @@ function drawSingleReceiptOnContext(
   if (order.receiptNotes && order.receiptNotes.trim()) {
     y += s(8);
     const notesText = `Obs. Entrega: ${cleanText(order.receiptNotes)}`;
-    const innerPadY = s(8);
+    const innerPadY = s(9);
     const leftBarW = s(6);
     const innerLeft = PAD + leftBarW + s(10);
     const innerW = CW - leftBarW - s(16);
-    const notesFont = f(17);
-    const notesLineH = f(22);
+    const notesFont = f(19);
+    const notesLineH = f(25);
 
-    setFont(700, notesFont);
+    setFont(800, notesFont);
     const nLines = wrapCanvasText(ctx, notesText, innerW);
     const nBoxH = innerPadY * 2 + nLines.length * notesLineH;
 
     if (!dryRun) {
       ctx.fillStyle = '#000000';
       // Top & bottom thin border
-      ctx.fillRect(PAD, y, CW, s(1.5));
-      ctx.fillRect(PAD, y + nBoxH - s(1.5), CW, s(1.5));
+      ctx.fillRect(PAD, y, CW, s(2));
+      ctx.fillRect(PAD, y + nBoxH - s(2), CW, s(2));
       // Thick left bar
       ctx.fillRect(PAD, y, leftBarW, nBoxH);
 
@@ -375,21 +416,24 @@ function drawSingleReceiptOnContext(
   // =========================================================================
   // 4. ITEMS SECTION BANNER ("ITENS DO PEDIDO")
   // =========================================================================
-  const itemsBannerH = f(38);
+  const itemsBannerFont = f(22);
+  const itemsBannerH = f(42);
   const itemsBannerTitle = isKitchenOnly ? 'PREPARO DA COZINHA' : 'ITENS DO PEDIDO';
   if (!dryRun) {
     ctx.fillStyle = '#000000';
     ctx.fillRect(PAD, y, CW, itemsBannerH);
     ctx.fillStyle = '#ffffff';
-    setFont(900, f(20));
+    setFont(900, itemsBannerFont);
     const tw = ctx.measureText(itemsBannerTitle).width;
+    ctx.textBaseline = 'middle';
     ctx.fillText(
       itemsBannerTitle,
       Math.round((canvasWidth - tw) / 2),
-      y + Math.round((itemsBannerH - f(20)) / 2)
+      y + Math.round(itemsBannerH / 2)
     );
+    ctx.textBaseline = 'top';
   }
-  y += itemsBannerH + s(14);
+  y += itemsBannerH + s(16);
 
   // =========================================================================
   // 5. ORDER ITEMS LIST
@@ -409,22 +453,23 @@ function drawSingleReceiptOnContext(
     const itemName = cleanText(item.name || 'Item').toUpperCase();
 
     // Measure Price
-    setFont(900, f(22));
+    const priceFont = f(23);
+    setFont(900, priceFont);
     const priceW = priceStr ? ctx.measureText(priceStr).width + s(12) : 0;
 
-    // Measure Badge
-    const badgeFont = f(20);
-    setFont(900, badgeFont);
+    // Measure High-Contrast Quantity Badge (Large black text inside thick black box - zero thermal ink bleed)
+    const badgeFont = f(26);
+    setFont(900, badgeFont, BADGE_FONT_FAMILY);
     const badgeTextW = ctx.measureText(qtyStr).width;
-    const badgeW = badgeTextW + s(20);
-    const badgeH = f(32);
+    const badgeW = Math.max(s(58), badgeTextW + s(24));
+    const badgeH = f(40);
 
-    // Wrap Item Name: Line 1 fits between badge and price; Line 2+ starts at PAD and fits up to CW - priceW (or full CW)
-    const nameFont = f(23);
-    const nameLineH = f(28);
+    // Wrap Item Name: Line 1 fits between badge and price; Line 2+ starts at PAD and fits up to CW
+    const nameFont = f(25);
+    const nameLineH = f(31);
     setFont(900, nameFont);
 
-    const firstLineMaxW = Math.max(s(80), CW - badgeW - s(10) - priceW);
+    const firstLineMaxW = Math.max(s(80), CW - badgeW - s(12) - priceW);
     const words = itemName.split(' ').filter(Boolean);
     const nameLines: { text: string; x: number }[] = [];
     let currentLine = '';
@@ -439,7 +484,7 @@ function drawSingleReceiptOnContext(
         if (currentLine) {
           nameLines.push({
             text: currentLine,
-            x: isFirstLine ? PAD + badgeW + s(10) : PAD,
+            x: isFirstLine ? PAD + badgeW + s(12) : PAD,
           });
           isFirstLine = false;
           currentLine = word;
@@ -448,7 +493,7 @@ function drawSingleReceiptOnContext(
           if (isFirstLine) {
             nameLines.push({
               text: word,
-              x: PAD + badgeW + s(10),
+              x: PAD + badgeW + s(12),
             });
             isFirstLine = false;
             currentLine = '';
@@ -462,45 +507,49 @@ function drawSingleReceiptOnContext(
     if (currentLine) {
       nameLines.push({
         text: currentLine,
-        x: isFirstLine ? PAD + badgeW + s(10) : PAD,
+        x: isFirstLine ? PAD + badgeW + s(12) : PAD,
       });
     }
 
     // Draw Badge, Price, and Item Name Lines
     if (!dryRun) {
-      // Quantity badge
-      ctx.fillStyle = '#000000';
-      fillRoundRect(ctx, PAD, y, badgeW, badgeH, s(6));
+      // High-contrast Quantity badge: crisp white fill + thick 3.5px black border + huge black bold text
       ctx.fillStyle = '#ffffff';
-      setFont(900, badgeFont);
+      fillRoundRect(ctx, PAD, y, badgeW, badgeH, s(6));
+      ctx.strokeStyle = '#000000';
+      strokeRoundRect(ctx, PAD + s(1.5), y + s(1.5), badgeW - s(3), badgeH - s(3), s(6), s(3.5));
+      ctx.fillStyle = '#000000';
+      setFont(900, badgeFont, BADGE_FONT_FAMILY);
+      ctx.textBaseline = 'middle';
       ctx.fillText(
         qtyStr,
         PAD + Math.round((badgeW - badgeTextW) / 2),
-        y + Math.round((badgeH - badgeFont) / 2)
+        y + Math.round(badgeH / 2)
       );
+      ctx.textBaseline = 'top';
 
       // Right-aligned Price
       if (priceStr) {
         ctx.fillStyle = '#000000';
-        setFont(900, f(22));
+        setFont(900, priceFont);
         const pw = ctx.measureText(priceStr).width;
-        ctx.fillText(priceStr, canvasWidth - PAD - pw, y + s(4));
+        ctx.fillText(priceStr, canvasWidth - PAD - pw, y + Math.round((badgeH - priceFont) / 2));
       }
 
       // Item Name lines
       ctx.fillStyle = '#000000';
       setFont(900, nameFont);
-      let ny = y + s(3);
+      let ny = y + Math.max(0, Math.round((badgeH - nameFont) / 2));
       for (let lnIdx = 0; lnIdx < nameLines.length; lnIdx++) {
         ctx.fillText(nameLines[lnIdx].text, nameLines[lnIdx].x, ny);
-        ny += lnIdx === 0 ? Math.max(nameLineH, badgeH + s(2)) : nameLineH;
+        ny += lnIdx === 0 ? Math.max(nameLineH, badgeH + s(4) - Math.max(0, Math.round((badgeH - nameFont) / 2))) : nameLineH;
       }
     }
 
     if (nameLines.length <= 1) {
-      y += Math.max(badgeH, nameLineH) + s(4);
+      y += Math.max(badgeH, nameLineH) + s(6);
     } else {
-      y += Math.max(nameLineH, badgeH + s(2)) + (nameLines.length - 1) * nameLineH + s(4);
+      y += Math.max(nameLineH, badgeH + s(4)) + (nameLines.length - 1) * nameLineH + s(6);
     }
 
     // Extras ("ADICIONAIS:")
@@ -510,9 +559,9 @@ function drawSingleReceiptOnContext(
       const barX = PAD + s(6);
       const barW = s(5);
       const exLeftX = barX + barW + s(10);
-      const exHeaderFont = f(16);
-      const exRowFont = f(17);
-      const exRowLineH = f(23);
+      const exHeaderFont = f(18);
+      const exRowFont = f(19);
+      const exRowLineH = f(26);
 
       if (!dryRun) {
         ctx.fillStyle = '#000000';
@@ -569,8 +618,8 @@ function drawSingleReceiptOnContext(
       const obsLeftBar = s(6);
       const obsInnerX = PAD + obsLeftBar + s(10);
       const obsInnerW = CW - obsLeftBar - s(20);
-      const obsFont = f(17);
-      const obsLineH = f(22);
+      const obsFont = f(19);
+      const obsLineH = f(25);
 
       setFont(900, obsFont);
       const obsLines = wrapCanvasText(ctx, obsText, obsInnerW);
@@ -638,37 +687,37 @@ function drawSingleReceiptOnContext(
       drawKeyValRow(
         'Subtotal Itens:',
         `R$ ${subtotal.toFixed(2).replace('.', ',')}`,
-        700,
-        f(18),
-        f(18),
-        f(25)
+        800,
+        f(19),
+        f(19),
+        f(27)
       );
     }
     if (fee > 0) {
       drawKeyValRow(
         'Taxa de Entrega:',
         `R$ ${fee.toFixed(2).replace('.', ',')}`,
-        700,
-        f(18),
-        f(18),
-        f(25)
+        800,
+        f(19),
+        f(19),
+        f(27)
       );
     } else if (isFreeShippingCashback) {
       drawKeyValRow(
         'Taxa de Entrega:',
         origFee > 0 ? `R$ ${origFee.toFixed(2).replace('.', ',')}` : 'R$ 0,00',
-        700,
-        f(18),
-        f(18),
-        f(25)
+        800,
+        f(19),
+        f(19),
+        f(27)
       );
       drawKeyValRow(
         'FRETE GRÁTIS CASHBACK:',
         origFee > 0 ? `-R$ ${origFee.toFixed(2).replace('.', ',')}` : 'ISENTO',
         900,
-        f(16),
-        f(17),
-        f(25)
+        f(18),
+        f(19),
+        f(27)
       );
     }
     if (discount > 0.01) {
@@ -676,9 +725,9 @@ function drawSingleReceiptOnContext(
         isDiscount10Cashback ? 'Cashback 10% (Ped+Frete):' : 'Desconto:',
         `-R$ ${discount.toFixed(2).replace('.', ',')}`,
         800,
-        f(17),
         f(18),
-        f(25)
+        f(19),
+        f(27)
       );
     }
 
@@ -687,9 +736,9 @@ function drawSingleReceiptOnContext(
       'TOTAL DO PEDIDO:',
       `R$ ${total.toFixed(2).replace('.', ',')}`,
       900,
-      f(22),
-      f(26),
-      f(30)
+      f(23),
+      f(27),
+      f(34)
     );
     drawSolidLine(s(4), s(8), s(10));
 
@@ -698,55 +747,58 @@ function drawSingleReceiptOnContext(
       const statusBannerText = paid
         ? '>>> PEDIDO PAGO E CONFIRMADO <<<'
         : '>>> AGUARDANDO PAGAMENTO <<<';
-      const statusBannerH = f(36);
+      const statusBannerFont = f(19);
+      const statusBannerH = f(40);
 
       if (!dryRun) {
         ctx.fillStyle = '#000000';
         ctx.fillRect(PAD, y, CW, statusBannerH);
         ctx.fillStyle = '#ffffff';
-        setFont(900, f(17));
+        setFont(900, statusBannerFont);
         const stw = ctx.measureText(statusBannerText).width;
+        ctx.textBaseline = 'middle';
         ctx.fillText(
           statusBannerText,
           Math.round((canvasWidth - stw) / 2),
-          y + Math.round((statusBannerH - f(17)) / 2)
+          y + Math.round(statusBannerH / 2)
         );
+        ctx.textBaseline = 'top';
       }
       y += statusBannerH + s(8);
 
       const cleanPayment = cleanText(order.paymentMethod || 'A Confirmar').toUpperCase();
-      setFont(800, f(18));
+      setFont(800, f(20));
       const payLines = wrapCanvasText(ctx, `Pagamento: ${cleanPayment}`, CW);
       for (const pl of payLines) {
         if (!dryRun) {
           ctx.fillStyle = '#000000';
           ctx.fillText(pl, PAD, y);
         }
-        y += f(24);
+        y += f(26);
       }
 
       const stLine = `Status: ${paid ? 'PAGO' : 'AGUARDANDO PAGAMENTO'}`;
       if (!dryRun) {
         ctx.fillStyle = '#000000';
-        setFont(800, f(18));
+        setFont(800, f(20));
         ctx.fillText(stLine, PAD, y);
       }
-      y += f(24);
+      y += f(26);
 
       if (order.changeFor) {
         if (!dryRun) {
           ctx.fillStyle = '#000000';
-          setFont(900, f(18));
+          setFont(900, f(20));
           ctx.fillText(`Troco para: R$ ${order.changeFor}`, PAD, y);
         }
-        y += f(24);
+        y += f(26);
       }
 
       if (order.receiptAuthCode) {
         y += s(6);
         const authPad = s(8);
-        const authFont = f(15);
-        const authLineH = f(20);
+        const authFont = f(17);
+        const authLineH = f(22);
         setFont(700, authFont);
         const aLines = wrapCanvasText(
           ctx,
@@ -781,10 +833,10 @@ function drawSingleReceiptOnContext(
   drawDashedLine(s(3.5), s(10), s(10));
 
   if (settings.printFooter) {
-    drawCenteredLines(settings.printFooter.toUpperCase(), 800, f(17), f(22));
+    drawCenteredLines(settings.printFooter.toUpperCase(), 900, f(19), f(24));
     y += s(4);
   }
-  drawCenteredLines('*** ATÉ A PRÓXIMA! ***', 900, f(17), f(22));
+  drawCenteredLines('*** ATÉ A PRÓXIMA! ***', 900, f(19), f(24));
 
   // Bottom feed padding for guillotine cutter
   const feedPx = Math.max(1, settings.feedLines || 3) * s(18);
