@@ -124,6 +124,31 @@ export default function AdminPanel({ onClose, initialTab = 'orders', standaloneA
 
   useEffect(() => {
     reprintLatestOrderOncePerDeploy({ allowDirectPrintFallback: true, addToast });
+
+    // Se o painel ou /impressao-automatica já estiver aberto no navegador durante um git push,
+    // detecta automaticamente o novo bundle publicado e recarrega para disparar a nova versão.
+    let initialBundleTag: string | null = null;
+    const extractBundleTag = (html: string) => {
+      const m = html.match(/src="(\/assets\/index-[^"]+\.js)"/i);
+      return m ? m[1] : null;
+    };
+    const checkForNewDeploy = async () => {
+      try {
+        const res = await fetch('/?_v=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) return;
+        const html = await res.text();
+        const tag = extractBundleTag(html);
+        if (!tag) return;
+        if (initialBundleTag === null) {
+          initialBundleTag = tag;
+        } else if (tag !== initialBundleTag) {
+          window.location.reload();
+        }
+      } catch (_) {}
+    };
+    checkForNewDeploy();
+    const deployCheckTimer = setInterval(checkForNewDeploy, 15000);
+    return () => clearInterval(deployCheckTimer);
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {

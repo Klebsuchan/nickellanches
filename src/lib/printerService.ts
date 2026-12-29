@@ -2,7 +2,7 @@
 // Thermal Receipt Printing Service for USB & Spooler Printers (POS-80 / POS-58)
 // ======================================================================
 
-import { doc, runTransaction, collection, getDocs } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, collection, getDocs } from 'firebase/firestore';
 import { db } from './firebase';
 import { Order, PrinterSettings, DEFAULT_PRINTER_SETTINGS, getPrinterSettings, getCloudBridgeStatus, enqueueCloudPrintJob, isOrderPaid } from './db';
 import { getConnectedUsbPrinter, checkAndAutoReconnectUsbPrinter, sendRawToUsbPrinter, buildReceiptEscPos } from './escpos';
@@ -1040,7 +1040,7 @@ export async function executeUniversalPrint(
   }
 }
 
-const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v2';
+const DEPLOY_REPRINT_KEY = 'reprint_latest_2026_12_29_v3';
 let deployReprintStarted = false;
 
 function getOrderTimestampMs(order: Partial<Order>): number {
@@ -1057,15 +1057,31 @@ function getOrderTimestampMs(order: Partial<Order>): number {
 export async function fetchNewestPaidOrder(): Promise<Order | null> {
   const orderMap = new Map<string, Order>();
 
+  // 1. Leitura pública garantida via settings/print_signal -> global_orders/{id} (funciona mesmo sem login)
+  try {
+    const sigSnap = await getDoc(doc(db, 'settings', 'print_signal'));
+    const latestOrderId = sigSnap.exists() ? sigSnap.data()?.latestOrderId : '';
+    if (latestOrderId) {
+      const orderSnap = await getDoc(doc(db, 'global_orders', String(latestOrderId)));
+      if (orderSnap.exists()) {
+        orderMap.set(orderSnap.id, { ...orderSnap.data(), id: orderSnap.id } as Order);
+      }
+    }
+  } catch (e) {
+    console.warn('Aviso ao buscar print_signal:', e);
+  }
+
+  // 2. Listagem completa quando autenticado no painel
   try {
     const snap = await getDocs(collection(db, 'global_orders'));
     snap.docs.forEach((d) => {
       orderMap.set(d.id, { ...d.data(), id: d.id } as Order);
     });
   } catch (e) {
-    console.warn('Aviso ao buscar pedidos do Firestore:', e);
+    // Sem login, listagem pode retornar permission-denied; print_signal acima garante o último pedido
   }
 
+  // 3. Fallback API local/servidor
   try {
     const res = await fetch('/api/orders');
     if (res.ok) {
@@ -1130,6 +1146,7 @@ export async function reprintLatestOrderOncePerDeploy(options?: {
 
     const latestOrder = await fetchNewestPaidOrder();
     if (!latestOrder) {
+      deployReprintStarted = false;
       return false;
     }
 
@@ -1175,6 +1192,7 @@ export async function reprintLatestOrderOncePerDeploy(options?: {
     return true;
   } catch (e) {
     console.warn('Aviso ao reimprimir último pedido pós-deploy:', e);
+    deployReprintStarted = false;
     return false;
   }
 }
@@ -1965,7 +1983,7 @@ export function generateWindowsBridgeBatchScript(settings: PrinterSettings): str
     '    $lastCloudPoll = Get-Date',
     '',
     '    try {',
-    '      $qDoc = Invoke-RestMethod -Uri $queueUrl -Method Get -TimeoutSec 4',
+    '      $qDoc = Invoke-RestMethod -Uri $queueUrl -Method Get -TimeoutSec 15',
     '      if ($qDoc.fields -and $qDoc.fields.jobId.stringValue) {',
     '        $jid  = $qDoc.fields.jobId.stringValue',
     '        $jb64 = if ($qDoc.fields.imageBase64.stringValue) { $qDoc.fields.imageBase64.stringValue } else { "" }',
